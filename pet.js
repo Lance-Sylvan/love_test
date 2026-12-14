@@ -14,6 +14,9 @@
     digestingJin: 0,      // 当前胃里正在消化的食物（斤）
     digestStartTime: null,
     digestEndTime: null,
+    lastFedAt: null,      // 上次成功投喂，首用从首次打开开始
+    chargedDays: 0,       // 这个投喂周期已扣过的整天数
+    fullnessAt: null,     // 饱腹度有独立的时间基准
     lastVisit: Date.now()
   };
 
@@ -35,7 +38,8 @@
       const parsed = JSON.parse(raw);
       // 自动把旧版默认名字「奥利奥」切换成「小鸡毛」
       if (parsed.name === '奥利奥') parsed.name = '小鸡毛';
-      return { ...DEFAULT_STATE, ...parsed };
+      const count=Number(parsed.petCount);
+      return { ...DEFAULT_STATE, ...parsed, petCount:Number.isSafeInteger(count)&&count>=0?count:0 };
     } catch {
       return { ...DEFAULT_STATE };
     }
@@ -66,58 +70,75 @@
     return `${pad(h)}:${pad(m)}:${pad(s)}`;
   }
 
-  // 结算消化完成 & 离线饿瘦
+  // 每满 24 小时结算一次。摸头、登录、刷新和睡眠都不改变最近一次投喂时间。
+  const DAY_MS = 24 * 3600000;
+  const LOSS_PER_DAY = 0.2;
+  const MIN_KG = 4.5;
+  const FULLNESS_STEP = 15 * 60000;
+
   function syncStateWithClock(state, now = Date.now()) {
+    // 旧存档只有正在消化的食物能提供确切的投喂时间。
+    if (!Number.isFinite(state.lastFedAt)) {
+      state.lastFedAt = state.digestingJin > 0 && Number.isFinite(state.digestStartTime)
+        ? state.digestStartTime : now;
+      state.chargedDays = 0;
+    }
+    if (!Number.isSafeInteger(state.chargedDays) || state.chargedDays < 0) state.chargedDays = 0;
+    if (!Number.isFinite(state.fullnessAt)) {
+      state.fullnessAt = Number.isFinite(state.lastVisit) ? state.lastVisit : now;
+    }
     let justDigested = null;
-    let effectiveLastTime = state.lastVisit || now;
-
-    if (state.digestingJin > 0 && state.digestEndTime && now >= state.digestEndTime) {
+    // 一次离线可能跨过消化和减重两个时间点，先结算第 4 小时的增重。
+    if (state.digestingJin > 0 && Number.isFinite(state.digestEndTime) && now >= state.digestEndTime) {
       const eatenJin = state.digestingJin;
-      const weightGainKg = round2(eatenJin * 0.5); // 1 斤食物消化完长胖 0.5 kg（1 斤）
       const prevWeight = state.weight;
-      state.weight = Math.min(24.0, round2(state.weight + weightGainKg));
-      const actualGain = round2(state.weight - prevWeight);
-
-      effectiveLastTime = Math.max(effectiveLastTime, state.digestEndTime);
+      state.weight = Math.min(24, round2(prevWeight + eatenJin * 0.5));
+      justDigested = { eatenJin, actualGain: round2(state.weight - prevWeight) };
+      state.fullnessAt = state.digestEndTime;
       state.digestingJin = 0;
       state.digestStartTime = null;
       state.digestEndTime = null;
-
-      justDigested = { eatenJin, actualGain };
     }
-
-    if (state.digestingJin === 0) {
-      const elapsedHours = Math.max(0, (now - effectiveLastTime) / 3600000);
-      if (elapsedHours >= 0.25) {
-        const fullnessDrop = elapsedHours * 2.0;
-        state.fullness = Math.max(0, round1(state.fullness - fullnessDrop));
-
-        if (elapsedHours > 12 || state.fullness < 25) {
-          const hungryHours = elapsedHours > 12 ? elapsedHours - 12 : elapsedHours * 0.5;
-          const weightLoss = (hungryHours / 24) * 0.85;
-          state.weight = Math.max(4.5, round2(state.weight - weightLoss));
-        }
-        state.lastVisit = now;
+    if (!state.digestingJin) {
+      const steps = Math.floor((now - state.fullnessAt) / FULLNESS_STEP);
+      if (steps > 0) {
+        state.fullness = Math.max(0, round1(state.fullness - 0.5 * steps));
+        state.fullnessAt += steps * FULLNESS_STEP;
       }
     }
-
-    if (justDigested) {
-      state.lastVisit = now;
+    const days = Math.floor((now - state.lastFedAt) / DAY_MS);
+    if (days > state.chargedDays) {
+      const loss = (days - state.chargedDays) * LOSS_PER_DAY;
+      state.weight = Math.max(MIN_KG, round2(state.weight - loss));
+      state.chargedDays = days;
     }
-
     saveState(state);
     return justDigested;
   }
+
+  function formatKg(weight) {
+    return weight.toFixed(2).replace(/0$/, '');
+  }
+
+  const isFull = state => state.fullness >= 100;
+  const bellyLevel = state => ease((state.fullness-82)/18);
 
   function getBodyStatus(state) {
     if (isSleeping()) {
       return { label: '呼呼大睡', color: '#838bb0', isHungry: false };
     }
-    if (state.fullness < 20 || state.weight <= 6.0) {
-      return { label: '饿扁小鸡毛', color: '#c4837a', isHungry: true };
+    if (isFull(state)) return { label: '吃饱啦', color: '#ce7c4c', isHungry: false };
+    if (state.weight <= MIN_KG && !state.digestingJin) {
+      return { label: '瘦成皮包骨', color: '#bd7050', isHungry: true };
+    }
+    if (state.fullness < 20) {
+      return { label: '肚子饿啦', color: '#c4837a', isHungry: true };
+    }
+    if (state.weight < 6) {
+      return { label: '瘦巴巴', color: '#bd805e', isHungry: false };
     }
     if (state.weight < 8.0) {
-      return { label: '瘦瘦小狗', color: '#cf9872', isHungry: true };
+      return { label: '轻盈小鸡毛', color: '#cf9872', isHungry: false };
     }
     if (state.weight < 12.0) {
       return { label: '元气小鸡毛', color: '#7ea68a', isHungry: false };
@@ -128,99 +149,244 @@
     if (state.weight < 20.0) {
       return { label: '圆滚滚面包', color: '#d67e63', isHungry: false };
     }
-    return { label: '超级大金猪', color: '#c96565', isHungry: false };
+    return { label: '糯米团子', color: '#c96565', isHungry: false };
   }
 
-  // 悬浮入口和互动面板共用这只小狗，坐标按参考图的比例绘制。
-  function petGirth(weight) {
-    return Math.max(0.91, Math.min(1.15, 1 + (weight - DEFAULT_STATE.weight) * 0.013));
+  function bodyAmount(weight) {
+    const delta=Math.max(4.5,Math.min(24,weight))-9.2;
+    const p=delta<0?delta/4.7:delta/14.8;
+    // Make the first few meals visible without jumping at the default weight.
+    return p*(1+(delta<0?.24:.88)*(1-Math.abs(p)));
   }
 
-  function buildXiaoJiMaoSVG(state, mood, dangling, heart) {
-    const sleeping = !dangling && isSleeping();
-    const happy = !sleeping && !dangling && mood === 'happy';
-    const eating = !sleeping && !dangling && mood === 'eating';
-    const hungry = !heart && !sleeping && !dangling && mood === 'idle' && getBodyStatus(state).isHungry;
-    const fur = '#e4cca1';
-    const ink = '#171411';
-    const coral = '#fd7869';
-
-    // 正常体重对应参考图。胖瘦只改变躯干和尾巴，脸与爱心保持原比例。
-    const girth = petGirth(state.weight);
-    let eyes = `
-      <circle cx="39.85" cy="46.15" r="0.93"/>
-      <circle cx="52.15" cy="45.95" r="0.93"/>`;
-    let mouth = `
-      <path d="M46.2 47.1v1.5 M39.5 48.65c.75 2.5 5.05 2.3 6.7-.2
-               1.35 2.45 5.7 2.7 6.5-.05"/>`;
-    if (sleeping) {
-      eyes = '<path d="M38.2 46.2q1.7 1.7 3.35 0 M50.5 46q1.65 1.7 3.35 0" fill="none" stroke="currentColor" stroke-width="1.22"/>';
-    } else if (dangling) {
-      eyes = '<circle cx="39.8" cy="46.1" r="1.2"/><circle cx="52.2" cy="45.9" r="1.2"/>';
-      mouth = '<ellipse cx="46.25" cy="50.15" rx="1.55" ry="1.65" fill="#f79c88"/>';
-    } else if (eating) {
-      mouth = '<path d="M46.2 47.2v1.3 M42.4 49.1q3.9 5.5 7.8-.15z" fill="#f79c88"/>';
-    } else if (happy) {
-      eyes = '<path d="M38.2 46.6q1.65-2.1 3.35-.1 M50.5 46.35q1.65-2.1 3.35-.1" fill="none" stroke="currentColor" stroke-width="1.25"/>';
-    } else if (hungry) {
-      mouth = '<path d="M46.2 47.2v1.65 M43.1 50.5q3.1-2.6 6.2 0"/>';
+  // Same seven curves, with corresponding hip, heel and toe landmarks.
+  // Moving the paws and feet with the ribs keeps the outline soft at both limits.
+  function hipOffset(a,thin) {return a*(a>0?3.5:3.15)-4.15*thin;}
+  const bodyCurves=[
+    [32.65,68.55,32.48,72.36,32.15,76.72,
+     32.64,78.65,34.28,79.25,35.76,77.83,
+     36.51,77.04,37.1,76.67,38.1,76.48,
+     41.84,75.55,50.23,75.46,54.0,76.42,
+     55.0,76.6,55.58,77.03,56.26,77.89,
+     57.56,79.27,59.21,78.81,59.32,76.81,
+     59.32,73.45,59.58,69.07,60.12,65.52],
+    [29.01,68.44,29.3,72.12,29.88,76.9,
+     30,78.69,31.79,79.55,33.3,78.13,
+     34.18,77.27,34.78,77.09,36.22,76.94,
+     41.84,76.12,48.94,75.82,55.29,76.7,
+     56.34,76.76,56.73,77.08,57.15,77.73,
+     58.09,79.13,60.52,78.91,60.95,77.25,
+     61.23,73.01,62.51,68.2,63.27,65.52],
+    [24.96,69.64,25.47,73.77,28.23,76.04,
+     28.58,79.06,31.12,79.84,32.89,78.07,
+     33.69,77.55,34.16,77.30,35.26,77.45,
+     41.76,78.05,50.66,78.06,56.74,77.45,
+     57.81,77.27,58.47,77.57,59.30,78.16,
+     61.19,79.74,63.47,79.09,63.93,76.29,
+     66.98,73.76,67.46,69.73,66.77,65.52]
+  ];
+  // Narrow the waist progressively over the last 1.5 kg.
+  const leanBody=[36.87,68.6,39.56,69.69,37.1,76.66,
+    36.84,78.84,38.71,79.2,39.72,77.66,
+    40.4,76.63,40.8,76.09,41.38,75.78,
+    43.22,74.86,48.5,74.77,50.66,75.7,
+    51.62,76.02,51.98,76.93,52.62,77.74,
+    53.67,79.34,55.5,78.98,55.06,76.55,
+    52.86,70.14,55.3,68.3,55.97,65.52];
+  function frontBody(amount,thin,puff=0) {
+    const limit=bodyCurves[amount<0?0:2];
+    const v=bodyCurves[1].map((n,j)=>Math.round((n+(limit[j]-n)*Math.abs(amount))*100)/100);
+    if(thin) for(let i=0;i<v.length;i++)v[i]+=(leanBody[i]-bodyCurves[0][i])*thin;
+    // Round only the belly, keeping collar, paw joints and soles anchored.
+    if(puff>0){
+      const widen=puff*(1-.47*Math.max(0,amount)+.27*thin);
+      v[0]-=5.48*widen; v[2]-=5.1*widen; v[4]-=1.30*widen;
+      v[6]-=1.04*widen; v[8]-=.35*widen;
+      v[30]+=.38*widen; v[32]+=1.04*widen; v[34]+=1.32*widen;
+      v[36]+=4.94*widen; v[38]+=5.48*widen; v[40]+=puff*(2.82+thin*1.75-1.23*Math.max(0,amount));
+      const drop=puff*(1-.57*Math.max(0,amount)+.36*thin);
+      for(const [n,k] of [[13,.33],[15,.78],[17,1.29],[19,3.55],[21,3.55],[23,1.28],[25,.84],[27,.47]]) v[n]+=drop*k;
     }
-
-    const tailSpeed = sleeping ? '0s' : (happy || eating || dangling ? '0.4s' : '2.1s');
-    const heartClass = happy || eating ? 'jm-heart jm-heart-happy' : 'jm-heart';
-    return `
-      <svg class="jm-dog-svg" xmlns="http://www.w3.org/2000/svg" viewBox="18 8 56 77"
-           aria-hidden="true" focusable="false" fill="${fur}" stroke="${ink}" stroke-width="1.55"
-           stroke-linecap="round" stroke-linejoin="round" color="${ink}">
-        <path visibility="${heart ? 'visible' : 'hidden'}" class="${heartClass}" fill="${coral}"
-              d="M46.1 32.45c-2.6-.55-9.7-5.35-10.2-10.9-.48-4.05 1.95-7.05 5.35-7.25
-                 2.05-.15 3.55.95 4.8 2.55 1.35-1.7 2.8-2.65 4.75-2.45
-                 3.2.2 5.82 3.05 5.5 6.95-.35 4.9-6.12 9.63-10.2 11.1z"/>
-
-        <g transform="translate(46 0) scale(${girth.toFixed(3)} 1) translate(-46 0)">
-          <path class="jm-tail" style="--jm-wag-period:${tailSpeed}"
-                d="M29.85 71.85c-1.5-.6-2.95.02-3.05 1.15-.16 1.1 1.06 1.75 3.13 1.45z"/>
-          <path d="M32.2 57.55c-2.35-1.85-5.55-2.3-6.66-.36-1.35 2.3.55 4.05 2.57 5.78
-                   .83.72 1.05 1.22 1.02 2.55-.12 2.92.17 6.6.75 11.38
-                   .12 1.79 1.91 2.65 3.42 1.23.88-.86 1.48-1.04 2.92-1.19
-                   5.62-.82 12.72-1.12 19.07-.24 1.05.06 1.44.38 1.86 1.03
-                   .94 1.4 3.37 1.18 3.8-.48.28-4.24 1.56-9.05 1.6-12.8
-                   .02-1.02.42-1.47 1.36-2.08 1.61-1.11 3.92-2.48 3.58-4.39
-                   -.43-2.5-3.97-2.95-7.38-.59 Q47.6 49.55 32.2 57.55z"/>
-        </g>
-
-        <!-- 头部是开放轮廓，颈下仅留一笔珊瑚色项圈。 -->
-        <path d="M32.2 57.7c-2.65-1.6-3.35-5.68-1.42-10.12
-                 -2.15-.04-3.73-2.04-2.55-5.08 1.34-3.3 5.05-6.8 10.15-4.72
-                 4.45-2.89 10.95-2.9 15.93.14 3.64-2.54 8.05.03 10.24 3.95
-                 2.27 4.35-.43 7.2-2.92 7.24.85 3.65.19 6.72-2.1 8.78"/>
-        <g fill="none">
-          <path d="M38.38 37.78q-.96.6-1.64 1.53 M54.31 37.92l.85 1.12
-                   M30.78 47.58q1.1-2.55 2.5-3.95 M61.63 49.11q-2.24-2.63-3.29-5.43"/>
-          <path d="M32.72 57.86c6.65 2.45 20.18 3.24 26.46.2" stroke="#fa8873" stroke-width="1.72"/>
-        </g>
-        <g fill="currentColor" stroke="none">${eyes}
-          <path d="M44.9 45.8q.35-.65 1.36-.66 1.08-.03 1.31.6.13.75-1.27 1.67-1.41-.81-1.4-1.61z"/>
-        </g>
-        <g fill="none" stroke-width="1.4">${mouth}</g>
-        ${sleeping ? `<g fill="#777d9f" stroke="none" font-family="system-ui, sans-serif" font-weight="650">
-          <text x="60" y="36" font-size="4.1" class="jm-z1">z</text>
-          <text x="64" y="32.5" font-size="5" class="jm-z2">Z</text>
-        </g>` : ''}
-      </svg>
-    `;
+    let d='';
+    for(let i=0;i<v.length;i+=6)d+='C'+v.slice(i,i+6).join(' ');
+    return d;
+  }
+  // A single contour from the collar, around both ears, and back to the collar.
+  // Each group of six coordinates is a cubic curve. The ear-fold lines share
+  // their anchors with that contour. The muzzle keeps its own proportions.
+  const headCurves=[
+    [35.4,57.7, 33.45,55.73,32.65,52.36,33.50,47.67,
+     31.29,47.77,29.7,45.78,30.65,42.68,
+     31.8,39.28,35.41,35.8,39.57,37.85,
+     43.45,35.24,49.1,35.24,53.1,37.96,
+     56.43,35.98,60.41,38.14,62.14,42.1,
+     64.07,46.52,61.6,49.13,58.89,49.14,
+     59.31,52.75,58.12,56,56.33,57.89],
+    [32.2,57.7, 29.55,56.1,28.85,52.02,30.78,47.58,
+     28.63,47.54,27.05,45.54,28.23,42.5,
+     29.57,39.2,33.28,35.7,38.38,37.78,
+     42.83,34.89,49.33,34.88,54.31,37.92,
+     57.95,35.38,62.36,37.95,64.55,41.87,
+     66.82,46.22,64.12,49.07,61.63,49.11,
+     62.48,52.76,61.82,55.83,59.53,57.89],
+    [29.46,57.7, 24.25,55.74,23.93,51.32,27.47,46.65,
+     25.3,46.7,23.8,44.27,25.31,41.31,
+     27.12,37.62,31.66,35.32,36.3,37.43,
+     41.57,34.12,50.71,34.25,56.55,37.68,
+     60.42,35.16,65.85,37.52,67.53,41.52,
+     69.43,46.06,66.57,48.36,64.83,48.25,
+     67.67,52.56,66.39,55.93,62.27,57.89]
+  ];
+  function faceShape(amount,thin) {
+    const target=headCurves[amount<0?0:2];
+    const v=headCurves[1].map((n,i)=>n+(target[i]-n)*Math.abs(amount));
+    // Only at very low weights do the lower cheeks taper inward.
+    v[0]+=thin*1.48;v[2]+=thin*2.94;v[4]+=thin*2.4;
+    v[38]-=thin*2.38;v[40]-=thin*2.85;v[42]-=thin*1.48;
+    const xy=i=>v[i]+' '+v[i+1];
+    const folds='M'+xy(18)+'q-.96.6-1.64 1.53 M'+xy(24)+'l.85 1.12 M'+xy(6)+'q1.1-2.55 2.5-3.95 M'+xy(36)+'q-2.24-2.63-3.29-5.43';
+    const l=v[0]+.52,r=v[42]-.35;
+    const collar='M'+l+' 57.86C'+(l+(r-l)*.25132)+' '+(60.31+.96*amount)+' '+(l+(r-l)*.76266)+' '+(61.1+.96*amount)+' '+r+' 58.06';
+    return {v,folds,collar,side:32.2-v[0]};
+  }
+  function cheekLine(head,earL=0,earR=0,tuck=0) {
+    const v=head.v.slice();
+    v[2]-=tuck*1.8;v[4]-=tuck*2.2;
+    v[38]+=tuck*2.2;v[40]+=tuck*1.8;
+    v[11]-=earL;v[13]-=earL;v[15]-=earL;v[17]-=earL*.56;
+    v[27]-=earR*.6;v[29]-=earR;v[31]-=earR;v[33]-=earR;
+    return 'M'+v[0]+' '+v[1]+'C'+v.slice(2).map(n=>Math.round(n*1000)/1000).join(' ');
   }
 
-  const createPetPainter = (() => {
+  const strideSeconds = .44;
+
+  // These overlapping arcs have independent start and release times, so a paw
+  // can arrive at the cheek while the body is still settling into the stroke.
+  function arc(t,start,end) {
+    if(t<=start || t>=end)return 0;
+    const s=Math.sin(Math.PI*(t-start)/(end-start));
+    return s*s;
+  }
+  const petReactions = [
+    {
+      name:'歪头蹭手',speech:'这边也要蹭一下～',ms:1840,paws:['cheek','hello'],
+      motion(t,p) {
+        const first=arc(t,0,.65), rub=arc(t,.40,1);
+        p.roll=-6*arc(t,0,.78)-3*arc(t,.48,1);
+        p.head=-13*first-10*rub;
+        p.nodY=1.1*first-.2*rub;
+        p.left=.78*arc(t,.04,.85)+.38*rub;
+        p.right=.5*arc(t,.13,.95);
+        p.sweepL=.6*first-.65*rub;
+        p.eyes=.96*arc(t,.015,.8)+.65*rub;
+        p.face=-1.25*arc(t,.1,.9);
+      }
+    },{
+      name:'举爪击掌',speech:'给你一只爪，啪！',ms:1510,paws:['hello','highFive'],
+      motion(t,p) {
+        const wind=arc(t,0,.36),reach=arc(t,.11,.96);
+        p.squash=.055*wind-.03*reach;
+        p.roll=4*wind-7*arc(t,.08,.91);
+        p.head=6*arc(t,.03,.39)-8*arc(t,.18,1);
+        p.left=.51*arc(t,.1,.89);p.right=reach;
+        p.sweepR=2.9*arc(t,.20,.58)-2.2*arc(t,.54,.95);
+        p.lift=1.9*arc(t,.19,.88);
+        p.mouth=.68*arc(t,.16,.63);p.eyes=.85*arc(t,.4,.97);
+      }
+    },{
+      name:'双爪捧脸',speech:'脸颊也想被摸摸～',ms:2060,paws:['peek','peek'],
+      motion(t,p) {
+        p.left=.93*arc(t,.02,.85);p.right=.93*arc(t,.08,.98);
+        p.sweepL=-1.7*arc(t,.15,.65);p.sweepR=.95*arc(t,.4,.92);
+        p.head=5*arc(t,.04,.55)-10*arc(t,.43,1);
+        p.roll=3*arc(t,0,.59)-4*arc(t,.50,1);
+        p.squash=.065*arc(t,0,.77);
+        p.nodY=1.5*arc(t,.06,.64);
+        p.eyes=arc(t,.06,.66);p.face=-1.5*arc(t,.44,1);
+      }
+    },{
+      name:'开心连跳',speech:'被摸得好开心，再跳一下！',ms:1570,paws:['highFive','highFive'],
+      motion(t,p) {
+        const first=arc(t,.12,.52),second=arc(t,.53,.90);
+        p.lift=8.3*first+5.5*second;
+        p.squash=.105*arc(t,0,.22)-.048*first+.10*arc(t,.435,.64)-.033*second+.055*arc(t,.83,1);
+        p.left=.89*arc(t,.09,.58)+.67*arc(t,.55,.95);
+        p.right=.86*arc(t,.12,.61)+.68*arc(t,.57,.97);
+        p.head=-6*arc(t,.17,.57)+5*arc(t,.60,.96);
+        p.nodY=1.3*arc(t,.04,.23)+1.1*arc(t,.46,.64);
+        p.mouth=.85*first+.65*second;p.eyes=.78*arc(t,.41,.65)+.7*arc(t,.80,1);
+      }
+    },{
+      name:'摇尾扭扭',speech:'尾巴一摇，身子也跟着扭起来啦。',ms:1730,paws:['wave','wave'],
+      motion(t,p) {
+        const e=arc(t,0,1),a=t*Math.PI*3.8;
+        p.roll=-10*e*Math.sin(a);p.head=8*e*Math.sin(a-.67);
+        p.left=e*(.58+.40*Math.sin(a-.35));p.right=e*(.58-.40*Math.sin(a-.35));
+        p.sweepL=2.2*e*Math.cos(a);p.sweepR=-p.sweepL;
+        p.nodY=.85*e*Math.cos(a*2);p.face=e*Math.sin(a-.92);
+        p.eyes=.95*arc(t,.02,.96);p.squash=.025*e*Math.cos(a*2);
+      }
+    },{
+      name:'抱抱你',speech:'小爪爪给你，抱一下！',ms:1820,paws:['kiss','kiss'],
+      motion(t,p) {
+        const gather=arc(t,.015,.85),release=arc(t,.45,.98);
+        p.left=Math.pow(gather,.78);p.right=Math.pow(arc(t,.065,.87),.78);
+        p.sweepL=-1.1*release;p.sweepR=-1.1*arc(t,.49,1);
+        p.squash=.048*arc(t,0,.68)-.038*release;
+        p.head=4*arc(t,.05,.53)-8*arc(t,.36,.97);
+        p.nodY=.9*gather-1.2*release;p.lift=2.1*release;
+        p.eyes=.98*arc(t,.05,.92);
+      }
+    }
+  ];
+  const touchChannels=['head','nodY','roll','left','right','lift','squash','eyes','face','mouth','sweepL','sweepR'];
+  function touchPose(reaction,t) {
+    const pose=Object.fromEntries(touchChannels.map(ch=>[ch,0]));
+    reaction.motion(t,pose);
+    pose.eyes=Math.min(1,pose.eyes);
+    return pose;
+  }
+
+  const rubReaction={name:'顺着手蹭蹭',paws:['cheek','cheek']};
+
+  function rubPose(hand,age) {
+    const w=hand.strength;
+    const breath=Math.sin(age*4.35);
+    const side=hand.x, body=hand.trail;
+    const crown=Math.max(0,-hand.y);
+    const cheek=Math.min(1,Math.abs(side)*1.4);
+    // A small upward nudge continues into a pause, with the forepaws trailing the turn.
+    const nudge=hand.rest*(.72+.28*Math.cos(age*4.5));
+    const snuggle=(.18+.12*crown+.13*nudge)*Math.sin(hand.phase);
+    const tilt=side*.88+snuggle;
+    const paw=body*.58+side*.42;
+    const earLift=w*(.45+hand.energy*1.55+crown*.75);
+    return {
+      roll:w*(4.3*body+.6*breath),
+      head:w*(10*tilt+1.2*nudge*side),
+      nodY:w*(.85*hand.y+.65*Math.cos(hand.phase)-.62*nudge),
+      left:w*(.57-.28*paw+.045*breath+.04*crown),
+      right:w*(.57+.28*paw-.045*breath+.04*crown),
+      sweepL:w*(.62-.92*paw),sweepR:w*(.62+.92*paw),
+      eyes:Math.min(1,w*1.18),face:w*(1.45*side+.48*snuggle),
+      squash:w*(.012+.018*breath+.022*crown-.012*nudge),
+      mouth:0,lift:0,
+      tail:w*(17+18*hand.energy)*Math.sin(hand.wag),
+      blush:w*(.44+.17*cheek+.12*nudge),
+      earL:earLift*(.54-.46*side)*Math.sin(hand.wag-.4),
+      earR:earLift*(.54+.46*side)*Math.sin(hand.wag+.35)
+    };
+  }
+
   const bound = (v, a, b) => Math.max(a, Math.min(b, v));
   const unit = v => bound(v, 0, 1);
   const ease = t => { const n = unit(t); return n*n*(3-2*n); };
   const blend = (a, b, t) => a + (b-a)*t;
+  const createPetPainter = (() => {
   const rnd = (a, b) => blend(a, b, Math.random());
   const num = v => Math.round(v*100)/100;
   const pairs = s => s.trim().split(/\s+/).map(p => p.split(',').map(Number));
   const tau = Math.PI*2;
-
   const point = p => num(p[0])+' '+num(p[1]);
 
   // Each silhouette follows the same landmarks, so the lines stay attached between drawings.
@@ -231,13 +397,13 @@
     flying: ['32.1,46.7 28.7,44.5 27.6,39 30.4,34.1 33.7,30.5 35.4,25.4 39.3,20.6 45.6,19.2 48.2,23.2 53.3,23.6 57.6,24.8 64.9,20.6 71.4,18.2 75.7,21.5 75.8,26.4 71.2,31.2 65.3,33.4 66.55,37.2 66.6,41.7', [44.2,37.6,-6.1], [38.5,25.5,43.4,23.6], [59,25.5,60.35,26.2], [64.3,31.8,62.9,30.1], 4.7],
     flick: ['32.5,46.2 29,43.9 28.5,38.4 30.6,34.2 34.1,30 35.6,24.5 39.5,19.7 43.9,18.1 47.5,22.7 53.6,23.1 58.4,24.1 63.7,18.7 69.3,15.8 74.5,18.1 75.4,22.2 71.2,28.7 65.7,32.4 67.0,37.2 66.4,42.1', [45.1,37.2,-5.3], [38.5,25.3,43.2,23.1], [59.7,24.8,60.7,25.6], [64.1,30.7,63,28.9], 4.55]
   };
-  // The right and left hands finish around the waist, well above the feet.
+  // Short forepaws swing from the collar, well above both running feet.
   const hands = {
     rest:['68.8,47.9 72.3,47 75,48.6 74.1,51.8 68.4,55.3','35,54.8 31.4,53.1 28.2,50 28.7,47.5 32.1,47'],
     gather:['67.4,46.1 70.7,45.8 73.1,47.7 72.2,50.1 67,53.7','35.5,54.3 31.8,54 29.6,51.6 30.4,49.2 32,47.8'],
     split:['70.1,42.2 73.3,43.8 73.8,46 71.7,47.9 68.4,49.9','34.75,54.4 31.7,54.8 28.5,54.2 27.85,51.7 29.1,49.4'],
     drive:['69.5,43.4 73.9,44.6 75,46.7 73.1,49.4 68.2,51.3','35.2,54.8 31.1,52.7 27.4,49.8 27.5,47.4 30.1,46.2'],
-    swing:['68.1,44.4 70.8,48.1 70.5,51.3 68.2,53.1 65.9,53.3','35.1,52.4 30,50.5 25.8,46.6 25.4,43.7 28.1,43.5'],
+    swing:['68.3,44.35 71.5,46.7 71.55,49.4 69.6,51.8 65.9,53.3','35.1,52.4 30.3,50.25 26.65,47.2 26.3,44.55 29.35,44.1'],
     brake:['67.4,46.6 72.9,47.9 75.1,50.5 74,53 68.3,53.7','35.8,52.9 31.2,51.4 26.3,47.2 26.6,44.7 30.3,44.5'],
     waveUp:['69.4,46.8 74.2,41.9 78.1,40.75 79.55,43.15 69.2,54.4','34,55.4 31,54.2 29,52.5 29.3,50 32.8,49'],
     waveIn:['68.7,46.9 71,41.7 74.1,39 76.7,40.45 69.65,54.7','34.9,55.3 32,54.9 30.1,52.6 30.2,50.3 32.8,49.3'],
@@ -248,28 +414,30 @@
   const legs = {
     stand:'68,57.1 67.7,62.2 67.3,67.3 66.4,70.3 63.7,70.6 60.8,68.8 48,68.2 40.9,68.7 38.35,70.55 35.8,70.4 35,66.2 35,58',
     crouch:'68.2,56.4 68.3,62.3 70,66.9 69.5,69.6 65.9,70.3 61.3,68.8 52.3,68.3 45.6,69.4 41.4,70.8 37.6,70.2 35.6,65.6 35.4,58.3',
-    plantA:'68.2,55.9 67.8,60.1 68.4,63.1 67.6,65.7 64.8,66.3 60.2,65.2 51.8,66.9 44.4,70.6 40.3,71 37.9,68.9 36.9,64.1 35.5,58',
-    pushA:'67.8,55.2 67.7,59.8 70.8,61.3 70.7,63.5 67.6,65 63.6,64.5 55.8,66.8 52.2,70.7 48.1,70.9 45,69.4 40.2,64.9 35.8,57.6',
-    skyA:'68,53.6 67.95,59.05 67.7,61.15 66,63.5 63.2,64.9 59.7,66.35 56.2,67.85 54.3,70.1 51.8,70.4 48.25,69.15 43.1,65.15 36,56.5',
-    reachB:'67.2,54.4 66.3,59.4 64.8,64.5 62.8,69.7 59.7,70.9 56.7,69.1 52.3,66.05 47.7,65.2 44.1,64.3 40.8,61.8 37.8,59.3 35.55,55.5',
-    plantB:'66.8,55 65.2,60 64.3,65.4 63,70.55 59.5,70.95 56.1,68.2 51.6,65.2 46.5,64.2 42.6,64.9 39.1,63.6 36.2,60.1 35.7,56.1',
-    pushB:'66.6,54.9 67.2,59.2 69.4,64.3 69.7,69.5 67.2,70.9 62.3,68.8 55.2,66.3 48.7,64.4 43.3,62.2 39.8,60.4 37.5,58.7 35.9,55.4',
-    skyB:'66.9,54.95 68.5,58.55 72.8,55.1 75.35,56.1 75.65,59.1 69.2,64.35 62.3,66.6 54.9,67.35 49.2,66.25 43.5,63.5 39.4,59.9 36.0,55.7',
+    plantA:'68,54.8 68,59.3 66.1,63.4 60.3,65.7 53.7,66.4 48.7,66.9 43.6,70.5 39.7,71.1 37.6,69.5 39.0,66.5 36.6,62.6 35.5,56.4',
+    loadA:'68,54.8 68,59.3 66.4,63.0 62.8,65.0 58.1,66 54.3,67.0 52.4,70.5 48.9,71.1 46.4,70.2 45.3,67.3 38.3,63.9 35.5,56.4',
+    pushA:'68,54.8 68,59.3 67.2,62.4 65.9,64.2 65.4,66.3 64.2,68.9 62.6,70.7 60,71.1 57.7,69.9 55.9,67.0 40.3,64.1 35.5,56.4',
+    liftA:'68,54.8 68,59.3 68.8,60.7 70.4,60.8 72.1,60.0 73.4,60.7 73.6,62.2 71.1,64.8 67.0,65.9 61.3,66.1 40.4,64.0 35.5,56.4',
+    tuckA:'68,54.8 68,58.7 68.9,59.8 70.3,59.9 71.4,60.4 71.8,61.4 71.2,62.8 69.5,64.0 65.6,64.8 60.0,66.0 40.4,64.0 35.5,56.4',
+    passB:'68,54.8 68,59.3 67.4,62 65.4,64 62.7,65.1 59.5,65.6 57.1,66.7 54.3,67.0 51.7,66.8 48.0,66 40.0,63.9 35.5,56.4',
+    swingB:'68,54.8 68,59.3 66.2,63.0 61.5,65.1 54.8,66.2 46.6,66.3 40.4,67.8 36.6,68.0 34.4,66.3 35.7,63.5 36.5,60.9 35.5,56.4',
+    reachA:'68,54.8 68,59.3 66,63.1 60.6,65.3 53,66.0 47.2,66.5 41.8,69.7 37.4,70.0 34.9,68.2 35.6,65.3 36.4,62.0 35.5,56.4',
     skid:'68.8,57.4 69.6,62.3 71.5,65.6 71.8,68.7 68.4,70.1 64,69 54.7,68.6 47.65,69.35 42.3,70.9 37.4,70.8 36.1,68.7 37.1,61.6',
     knees:'67.3,56 67.4,61 69.1,64.2 70.4,65.4 69.6,67.3 65.7,68 55,66.4 47.9,66.8 44.8,68.8 42.3,68.2 40.2,65.4 36.5,57.3',
     kick:'67.7,55.2 68.1,58.8 72.9,57.5 75.2,58.5 74.5,61.8 68.1,66 51.4,67.8 43.3,68.6 39.8,70.7 36.5,70.4 35.5,66.3 35,57.6'
   };
-  const soles = {
-    none:['52,65 52,65 52,65 52,65',0], tucked:['57.2,64.3 55.5,61.3 56.55,58.65 58.55,59.15',1],
-    low:['56.7,66.5 55.7,64.7 57.3,63.65 58.85,64.1',.73], other:['45.4,62.7 42,60.8 41.6,58.2 43.75,57.55',.95]
+  // The far leg traces the other half of each stride. One toe stays in contact at touchdown.
+  // Each pair is the centre of the far toe, beneath the closed outline of the near leg.
+  const farToes = {
+    plantA:[67.9,61.1], loadA:[63.2,63.1], pushA:[43.6,65], liftA:[36.5,66.65],
+    tuckA:[39.7,68.2], passB:[49.2,68.1], swingB:[61.7,68.3], reachA:[70,62.5]
   };
   for (const a of Object.values(heads)) a[0] = pairs(a[0]);
   for (const a of Object.values(hands)) { a[0]=pairs(a[0]); a[1]=pairs(a[1]); }
   for (const k of Object.keys(legs)) legs[k]=pairs(legs[k]);
-  for (const a of Object.values(soles)) a[0]=pairs(a[0]);
 
-  function drawing(h, ar, le, foot, options={}) {
-    const head = heads[h], arm=hands[ar], leg=legs[le], sole=soles[foot];
+  function drawing(h, ar, le, options={}) {
+    const head = heads[h], arm=hands[ar], leg=legs[le];
     const {dx=0,dy=0,tilt=0,rise=0,sx=1,sy=1,tail=1,tailY=0,happy=0,blush=0,gaze=0}=options;
     const rad=tilt*Math.PI/180, cos=Math.cos(rad), sin=Math.sin(rad);
     const at = (a,b) => [51+dx+(a-51)*cos-(b-45)*sin, 45+dy+(a-51)*sin+(b-45)*cos];
@@ -284,43 +452,39 @@
       headPoints[4],at(far[0],far[1]),at(far[2],far[3]),headPoints[8],
       headPoints[10],at(top[0],top[1]),at(top[2],top[3]),
       headPoints[16],at(near[0],near[1]),at(near[2],near[3]),
-      at(left[0]+.9,left[1]+.35),at(left[0]+8,left[1]+depth),at(right[0]-12,right[1]+depth+1.7),at(right[0]-.75,right[1]+.75),
-      ...sole[0]
+      at(left[0]+.9,left[1]+.35),at(left[0]+8,left[1]+depth),at(right[0]-12,right[1]+depth+1.7),at(right[0]-.75,right[1]+.75)
     ];
-    const tx=leg[1][0]-1.3,ty=leg[1][1]+1.4;
+    const tx=leg[1][0]-1.3,ty=leg[1][1]-1.3;
     const tailPoints=[[tx-2,ty-1],[tx+2.3,ty-1],[tx+3+tail*3.8,ty-1.2+tailY],[tx+4+tail*4.1,ty+.4+tailY],
       [tx+2+tail*2.8,ty+2.4+tailY*.7],[tx-2,ty+2.9]];
     const fc=at(face[0]+gaze,face[1]);
-    return [...ring.flat(),...line.flat(),...tailPoints.flat(),fc[0],fc[1],face[2]+tilt,rise,sx,sy,sole[1],happy,blush];
+    return [...ring.flat(),...line.flat(),...tailPoints.flat(),fc[0],fc[1],face[2]+tilt,rise,sx,sy,happy,blush,...(farToes[le] || [52,61])];
   }
   const D = {
-    idle:drawing('front','rest','stand','none',{tail:.35}),
-    peek:drawing('front','gather','stand','none',{tilt:-5.5,dx:-.9,dy:-.25,gaze:-1.25,tail:.48,tailY:-1}),
-    preload:drawing('down','gather','crouch','low',{dx:-.4,dy:1.55,sx:1.045,sy:.915,tail:.52,tailY:1.3}),
-    contactA:drawing('down','drive','plantA','low',{dx:-.6,dy:.65,tail:.69,tailY:.8}),
-    pushA:drawing('down','drive','pushA','tucked',{dx:-.65,dy:-.8,sx:.977,sy:1.03,tail:.87,tailY:-1.2}),
-    springA:drawing('flying','split','skyA','tucked',{dx:-.55,dy:-.4,rise:5.9,sx:.993,sy:1.015,tail:1.02,tailY:-1.3}),
-    flyA:drawing('flying','split','skyA','tucked',{rise:8.7}),
-    fallA:drawing('flick','drive','reachB','low',{rise:4.55,tilt:1.2,tail:.78,tailY:.85}),
-    contactB:drawing('down','swing','plantB','low',{dx:-.8,dy:.6,sx:1.01,tail:.63,tailY:1.4}),
-    squashB:drawing('down','swing','plantB','low',{dx:-.7,dy:1.6,tilt:-.6,sx:1.05,sy:.906,tail:.51,tailY:1}),
-    pushB:drawing('down','swing','pushB','other',{dx:-.15,dy:-1.2,tilt:.7,sx:.97,sy:1.038,tail:.6,tailY:-1}),
-    springB:drawing('flying','swing','skyB','other',{dx:-.4,dy:-.5,rise:5.2,sx:.985,sy:1.025,tail:.42,tailY:-2.65}),
-    flyB:drawing('flying','swing','skyB','other',{dx:.15,dy:.1,tilt:1,rise:7.65,tail:.31,tailY:-3.2}),
-    fallB:drawing('flick','drive','plantA','low',{dx:.5,dy:.1,tilt:1.6,rise:4,tail:.63,tailY:1.5}),
-    squashA:drawing('down','drive','plantA','low',{dy:1.4,dx:-.7,sx:1.047,sy:.912,tail:.66,tailY:.9}),
-    skid:drawing('down','brake','skid','none',{dx:2.1,dy:1.6,tilt:7.5,sx:1.055,sy:.93,tail:.66,tailY:1.65}),
-    recoil:drawing('front','gather','stand','none',{dx:.65,dy:-.3,tilt:3.3,sx:.985,sy:1.023,tail:.57,tailY:-2}),
-    waveUp:drawing('front','waveUp','stand','none',{dx:-.8,dy:.4,tilt:-5,tail:.67,tailY:-1.6,gaze:.2}),
-    waveIn:drawing('front','waveIn','stand','none',{dx:.35,dy:.6,tilt:-2.4,tail:.7,tailY:1.6,gaze:.2}),
-    wind:drawing('front','gather','crouch','none',{dx:1.2,dy:1.3,tilt:5.2,sx:1.035,sy:.944,tail:.6}),
-    danceL:drawing('front','wide','kick','none',{dx:-2,dy:.5,tilt:-7,tail:.65,tailY:-2.8,happy:1,blush:.45}),
-    danceR:drawing('front','wide','stand','none',{dx:2,dy:.5,tilt:7,sx:1.02,sy:.956,tail:.45,tailY:1.35,happy:1,blush:.45}),
-    jump:drawing('front','wide','knees','none',{dy:-.6,tilt:-3,rise:7.7,sx:.987,sy:1.026,tail:.65,tailY:-2,happy:1,blush:.6}),
-    nuzzle:drawing('front','tuck','crouch','none',{dx:-.6,dy:1.2,tilt:-6,sx:1.03,sy:.952,tail:.7,tailY:-2.4,happy:1,blush:.83}),
-    nuzzleUp:drawing('front','wide','knees','none',{dx:.4,dy:-.4,tilt:2,rise:3.3,sx:.99,sy:1.02,tail:.72,tailY:1.4,happy:1,blush:.88}),
-    held:drawing('front','wide','knees','none',{dy:-.3,tilt:-4,sx:.98,sy:1.04,tail:.65,tailY:-2.3})
+    idle:drawing('front','rest','stand',{tail:.35}),
+    peek:drawing('front','gather','stand',{tilt:-5.5,dx:-.9,dy:-.25,gaze:-1.25,tail:.48,tailY:-1}),
+    preload:drawing('down','gather','crouch',{dx:-.4,dy:1.55,sx:1.045,sy:.915,tail:.52,tailY:1.3}),
+    contactA:drawing('down','split','plantA',{dx:-.45,dy:-.35,tail:.68}),
+    squashA:drawing('down','drive','loadA',{dx:-.6,dy:.5,sx:1.015,sy:.972,tail:.65,tailY:.65}),
+    pushA:drawing('flying','swing','pushA',{dx:-.55,dy:.4,sy:1.008,tail:.88,tailY:-.55}),
+    flyA:drawing('flying','swing','liftA',{dx:-.35,rise:3.5,tail:.90,tailY:-1.0}),
+    contactB:drawing('down','swing','tuckA',{dx:-.4,dy:-.35,tail:.67}),
+    squashB:drawing('down','drive','passB',{dx:-.55,dy:.5,sx:1.015,sy:.972,tail:.65,tailY:.65}),
+    pushB:drawing('flying','split','swingB',{dx:-.5,dy:.4,sy:1.008,tail:.87,tailY:-.55}),
+    flyB:drawing('flying','split','reachA',{dx:-.3,rise:3.5,tail:.9,tailY:-1.0}),
+    skid:drawing('down','brake','skid',{dx:2.1,dy:1.6,tilt:7.5,sx:1.055,sy:.93,tail:.66,tailY:1.65}),
+    recoil:drawing('front','gather','stand',{dx:.65,dy:-.3,tilt:3.3,sx:.985,sy:1.023,tail:.57,tailY:-2}),
+    waveUp:drawing('front','waveUp','stand',{dx:-.8,dy:.4,tilt:-5,tail:.67,tailY:-1.6,gaze:.2}),
+    waveIn:drawing('front','waveIn','stand',{dx:.35,dy:.6,tilt:-2.4,tail:.7,tailY:1.6,gaze:.2}),
+    wind:drawing('front','gather','crouch',{dx:1.2,dy:1.3,tilt:5.2,sx:1.035,sy:.944,tail:.6}),
+    danceL:drawing('front','wide','kick',{dx:-2,dy:.5,tilt:-7,tail:.65,tailY:-2.8,happy:1,blush:.45}),
+    danceR:drawing('front','wide','stand',{dx:2,dy:.5,tilt:7,sx:1.02,sy:.956,tail:.45,tailY:1.35,happy:1,blush:.45}),
+    jump:drawing('front','wide','knees',{dy:-.6,tilt:-3,rise:7.7,sx:.987,sy:1.026,tail:.65,tailY:-2,happy:1,blush:.6}),
+    nuzzle:drawing('front','tuck','crouch',{dx:-.6,dy:1.2,tilt:-6,sx:1.03,sy:.952,tail:.7,tailY:-2.4,happy:1,blush:.83}),
+    nuzzleUp:drawing('front','wide','knees',{dx:.4,dy:-.4,tilt:2,rise:3.3,sx:.99,sy:1.02,tail:.72,tailY:1.4,happy:1,blush:.88}),
+    held:drawing('front','wide','knees',{dy:-.3,tilt:-4,sx:.98,sy:1.04,tail:.65,tailY:-2.3})
   };
+
 
   function between(a,b,t) {
     if (t<=0) return a;
@@ -341,8 +505,6 @@
   const poses = {
     look:[[0,'idle'],[.29,'idle'],[.49,'peek'],[.79,'peek'],[1,'idle']],
     ready:[[0,'idle'],[.18,'idle'],[.52,'preload'],[.68,'preload'],[1,'contactA']],
-    A:[[0,'contactA'],[.13,'squashA'],[.29,'pushA'],[.43,'springA'],[.53,'flyA'],[.65,'flyA'],[.82,'fallA'],[1,'contactB']],
-    B:[[0,'contactB'],[.15,'squashB'],[.30,'pushB'],[.45,'springB'],[.55,'flyB'],[.63,'flyB'],[.83,'fallB'],[1,'contactA']],
     brakeA:[[0,'contactA'],[.28,'skid'],[.48,'skid'],[.70,'recoil'],[1,'idle']],
     brakeB:[[0,'contactB'],[.28,'skid'],[.48,'skid'],[.70,'recoil'],[1,'idle']],
     wave:[[0,'idle'],[.16,'peek'],[.28,'waveUp'],[.38,'waveIn'],[.48,'waveUp'],[.58,'waveIn'],[.69,'waveUp'],[.78,'waveUp'],[.9,'recoil'],[1,'idle']],
@@ -351,6 +513,31 @@
     pet:[[0,'idle'],[.15,'nuzzle'],[.3,'nuzzleUp'],[.43,'nuzzle'],[.56,'nuzzleUp'],[.68,'nuzzle'],[.85,'nuzzle'],[1,'idle']],
     land:[[0,'held'],[.42,'held'],[.58,'preload'],[.77,'recoil'],[1,'idle']]
   };
+  // A full loop includes both support feet. Shared tangents carry the motion
+  // through contact and keep each coordinate within its two surrounding poses.
+  const runKeys = [
+    [0,'contactA'], [.18,'squashA'], [.49,'pushA'], [.73,'flyA'],
+    [1,'contactB'], [1.18,'squashB'], [1.49,'pushB'], [1.73,'flyB']
+  ];
+  const runSegments = runKeys.map(([time,name],i) => {
+    const [lastTime,lastName] = runKeys[(i+runKeys.length-1)%runKeys.length];
+    const [nextTime,nextName] = runKeys[(i+1)%runKeys.length];
+    const before = (time-lastTime+2)%2, after = (nextTime-time+2)%2;
+    const values = D[name];
+    const slope = values.map((v,j) => {
+      const left = (v-D[lastName][j])/before, right = (D[nextName][j]-v)/after;
+      return left*right>0 ? 2*left*right/(left+right) : 0;
+    });
+    return {time,values,slope,after};
+  });
+  function runPose(progress) {
+    const phase=progress%2;
+    const index=runSegments.findIndex((s,i) => i===runSegments.length-1 || phase<runSegments[i+1].time);
+    const from=runSegments[index], to=runSegments[(index+1)%runSegments.length];
+    const t=unit((phase-from.time)/from.after), u=1-t;
+    return from.values.map((v,j) => blend(v,to.values[j],t*t*(3-2*t))
+      +from.after*t*u*(u*from.slope[j]-t*to.slope[j]));
+  }
   // Short handles at an ear root or a wrist preserve the little corners of the ink line.
   const corners=new Map([[0,.62],[4,.40],[8,.31],[10,.34],[16,.43],[18,.39],[23,.37],[30,.6],[36,.36]]);
   function curve(points,closed,edged=false) {
@@ -371,164 +558,404 @@
     }
     return s+(closed?'Z':'');
   }
+  // Each paw is three cubic segments from the collar to the side of the torso.
+  // These curves join directly into the belly, avoiding a second line at the shoulder.
   const arms = {
-    rest:[32.5,62.6,26.8,61,26.5,58.5,26.3,55.8,29.2,56.1,32.1,56.6,34.1,59.3],
-    cheek:[32,62,28.9,60.6,31.7,55.7,34.4,50.4,36.7,51.6,40.1,53.4,35,58.9],
-    mouth:[32,62.8,31.1,59.6,34.2,56.6,39.5,51,41.6,53.2,43.6,55.8,35.2,60.4],
-    wave:[32.1,62.5,26.7,60.1,24.4,55.3,22.5,51.4,25.4,50.7,28.1,50.4,34.1,59.1],
-    low:[32.3,62.6,30.4,64.4,28.9,63.1,26.8,61,28.3,58.9,29.6,57.5,33.7,59.3]
+    rest:  [30.35,57.9,27.45,58.35,26.05,60,   24.4,62.15,25.85,63.45,27.6,63.65,  28.65,63.8,29.16,64.3,29.13,65.52],
+    hello: [29.85,55.7,26.65,55.25,25.54,57.19, 24.19,59.49,26.09,61.24,28.11,62.97, 28.94,63.69,29.16,64.19,29.13,65.52],
+    low:   [30.4,58.4,27.7,59.1,26.5,60.65,    25.4,62.1,25.95,63.5,27.7,63.85,       28.65,64,29.14,64.65,29.13,65.52]
   };
-  const restBelly="M35 54.8Q46 50.5 57.2 55.2C61.7 58.1 63 64.7 62 69.9Q61.7 72.7 60.7 74.6C60.9 77.5 59.9 79.4 58.1 79Q56.5 79 55.8 77.1C50 78.5 41.6 78.45 36.4 77.1Q35.25 79.4 33.4 79C31.65 78.9 31.1 77.2 31.45 74.75C28.2 67.1 29.5 58.9 35 54.8Z";
-  const firstBelly="M32.2 57.55c-2.35-1.85-5.55-2.3-6.66-.36-1.35 2.3.55 4.05 2.57 5.78 .83.72 1.05 1.22 1.02 2.55-.12 2.92.17 6.6.75 11.38 .12 1.79 1.91 2.65 3.42 1.23.88-.86 1.48-1.04 2.92-1.19 5.62-.82 12.72-1.12 19.07-.24 1.05.06 1.44.38 1.86 1.03 .94 1.4 3.37 1.18 3.8-.48.28-4.24 1.56-9.05 1.6-12.8 .02-1.02.42-1.47 1.36-2.08 1.61-1.11 3.92-2.48 3.58-4.39 -.43-2.5-3.97-2.95-7.38-.59 Q47.6 49.55 32.2 57.55z";
-
-    const markup = `<svg class="jm-dog-svg" viewBox="20 0 64 82" focusable="false" aria-hidden="true" fill="#e9cc9c" stroke="#17130f" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    return function makePainter(host) {
+      host.innerHTML = `<svg class="jm-dog-svg" viewBox="20 0 64 82" focusable="false" aria-hidden="true" fill="#e4cca1" stroke="#211b16" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
         <ellipse data-part="shadow" cx="51" cy="76.7" rx="16.4" ry="1.85" fill="#a48766" stroke="none" opacity=".2"/>
         <g data-part="facing" opacity="0">
           <g data-part="dust" fill="none" stroke="#d8b788" stroke-width="1.25" opacity="0">
             <path d="M0 0q1.5-3.7 4.8-2.3q2.4-3.6 5.6-1.8q2.6-.8 4.8 1.8M4.8-2.1q1.2-.9 2.2-1M10.2-.4q3.7.6 5.3-.7M18.4-4.9l1.2-.6"/>
           </g>
           <g data-part="figure">
+            <path data-part="farFoot" fill="#dfc498"/>
             <path data-part="tail" d="M65 57q7-2 8 .6q.6 2.5-7.9 3.3Z"/>
             <path data-part="outline" d="M32 47C24 42 28 35 34 30C36 19 44 15 48 23Q54 23 58 25C66 18 73 15 76 22Q80 27 65 34Q68 38 67 42Q79 44 68 50L68 58Q70 64 57 68Q53 76 43 65L35 55Q24 57 29 49Z"/>
+            <ellipse data-part="runBellyLight" cx="0" cy="0" rx="1" ry="1" fill="#fff0ce" stroke="none" opacity="0"/>
             <path data-part="farFold" d="M34 30Q39 23.2 48 23" fill="none"/>
             <path data-part="topFold" d="M57.7 24.8l2.4 1.2" fill="none"/>
             <path data-part="nearFold" d="M65.1 33.4q-1.2-2.3-2.7-3.5" fill="none"/>
-            <path data-part="collar" d="M33.8 47.2C43 51.1 56 47.8 65.9 42.4" stroke="#fa8972" stroke-width="1.7" fill="none"/>
-            <path data-part="curl" d="M57.2 64.3q-3.2-4-.5-5.6q1.2-.7 2.3.7" stroke-width="1.55" fill="none"/>
-            <g data-part="face" transform="translate(44 38.2) rotate(-6)" fill="#18130f" stroke="none">
+            <path data-part="collar" d="M33.8 47.2C43 51.1 56 47.8 65.9 42.4" stroke="#fa8873" stroke-width="1.7" fill="none"/>
+            <g data-part="face" transform="translate(44 38.2) rotate(-6)" fill="#211b16" stroke="none">
               <g data-part="eyes">
                 <ellipse cx="-6.5" cy="-.2" rx="1.05" ry="1.12"/>
                 <ellipse cx="7.3" cy="-.3" rx="1.13" ry="1.13"/>
               </g>
-              <path data-part="happyEyes" d="M-8 .3Q-6.7-2.2-5.3.2M5.9.05Q7.35-2.15 8.75.05" fill="none" stroke="#18130f" stroke-width="1.24" opacity="0"/>
+              <path data-part="happyEyes" d="M-8 .3Q-6.7-2.2-5.3.2M5.9.05Q7.35-2.15 8.75.05" fill="none" stroke="#211b16" stroke-width="1.24" opacity="0"/>
               <path d="M-1.43-.31C-1.33-1.45 1.19-1.49 1.47-.48C1.6.21.85 1.18.05 1.5C-.68 1.25-1.57.48-1.43-.31Z"/>
-              <path data-part="mouth" d="M.05 1.2L0 2.45M-5.8 3.45C-5.2 4.65-1.35 4.38 0 2.45C1.15 3.88 4.75 4.06 6.25 3.06" fill="none" stroke="#18130f" stroke-width="1.25"/>
+              <path data-part="mouth" d="M.05 1.2L0 2.45M-5.8 3.45C-5.2 4.65-1.35 4.38 0 2.45C1.15 3.88 4.75 4.06 6.25 3.06" fill="none" stroke="#211b16" stroke-width="1.25"/>
               <path data-part="blush" d="M-12 3.7l2.8.1m17.4-.2L11 3.2" stroke="#ed967b" stroke-width="1.55" opacity="0"/>
             </g>
           </g>
         </g>
-<g data-part="portrait" transform="translate(51.5 76) scale(1.07) translate(-46 -79)" fill="#e9cc9c" stroke="#211912" stroke-width="1.55">
-  <g data-part="littleTail"><path d="M32 69q-4.3-2.4-5.3.2c-.8 2.2 2.3 3.4 5.7 2.2z"/></g>
-  <path data-part="belly" d="M35 54.8Q46 50.5 57.2 55.2C61.7 58.1 63 64.7 62 69.9Q61.7 72.7 60.7 74.6C60.9 77.5 59.9 79.4 58.1 79Q56.5 79 55.8 77.1C50 78.5 41.6 78.45 36.4 77.1Q35.25 79.4 33.4 79C31.65 78.9 31.1 77.2 31.45 74.75C28.2 67.1 29.5 58.9 35 54.8Z"/>
-  <g data-part="littleHead">
-   <path d="M32.2 57.7c-2.65-1.6-3.35-5.68-1.42-10.12-2.15-.04-3.73-2.04-2.55-5.08 1.34-3.3 5.05-6.8 10.15-4.72 4.45-2.89 10.95-2.9 15.93.14 3.64-2.54 8.05.03 10.24 3.95 2.27 4.35-.43 7.2-2.92 7.24.85 3.65.19 6.72-2.1 8.78"/>
-   <path fill="none" d="M38.38 37.78q-.96.6-1.64 1.53 M54.31 37.92l.85 1.12 M30.78 47.58q1.1-2.55 2.5-3.95 M61.63 49.11q-2.24-2.63-3.29-5.43"/>
-   <path d="M32.7 57.85C39.6 60.1 52.7 60.35 59.2 57.96" stroke="#f58a76" stroke-width="1.7" fill="none"/>
-   <g data-part="littleFace">
-    <g data-part="dots" fill="#211912" stroke="none"><circle cx="39.85" cy="46.1" r="1.12"/><circle cx="52.15" cy="46" r="1.12"/></g>
-    <path data-part="lids" opacity="0" d="M38.25 46.45q1.6 1.5 3.2 0m9.05-.12q1.7 1.6 3.45 0" fill="none" stroke-width="1.12"/>
-    <path d="M44.8 46q.1-.87 1.36-.86 1.2-.06 1.42.72.1.83-1.34 1.63-1.33-.72-1.44-1.5z" fill="#211912" stroke="none"/>
-    <path data-part="littleSmile" d="M46.2 47.1v1.3m-6.4.3c.8 2.2 5 2.15 6.4-.23 1.4 2.08 5.3 2.22 6.5-.08" fill="none" stroke-width="1.24"/>
-    <ellipse data-part="oh" cx="46.25" cy="50.2" rx="1.55" ry="1.65" fill="#f79c88" stroke-width="1.2" opacity="0"/>
-    <g data-part="cheeks" fill="#ef9d92" stroke="none" opacity=".28"><ellipse cx="35.7" cy="49.4" rx="2.35" ry="1.15"/><ellipse cx="56.8" cy="49.2" rx="2.4" ry="1.15"/></g>
-   </g>
-  </g>
-  <path data-part="armL" d="M32.5 62.6Q26.8 61 26.5 58.5Q26.3 55.8 29.2 56.1Q32.1 56.6 34.1 59.3"/>
-  <path data-part="armR" d="M59.7 62.6Q65.1 61.3 65.9 58.4Q66.1 55.8 63.2 56.2Q60.6 56.5 58.3 59.2"/>
-</g>
-</svg>`;
-    return function createPainter(host) {
-      host.innerHTML = markup;
-      const part=Object.fromEntries(Array.from(host.querySelectorAll('[data-part]'),el=>[el.dataset.part,el]));
-      const attr=(key,name,value)=>part[key].setAttribute(name,value);
-      const drawPath=(key,points,closed=false,edged=false)=>attr(key,'d',curve(points,closed,edged));
+        <g data-part="portrait" transform="translate(51.5 76) scale(1.10) translate(-46 -79)"
+           fill="#e4cca1" stroke="#211b16" stroke-width="1.48">
+          <g data-part="tapHeart">
+          <path data-part="heart" visibility="hidden" opacity="0" class="jm-heart" fill="#fd7869"
+                d="M46.1 32.45c-2.6-.55-9.7-5.35-10.2-10.9-.48-4.05 1.95-7.05 5.35-7.25 2.05-.15 3.55.95 4.8 2.55 1.35-1.7 2.8-2.65 4.75-2.45 3.2.2 5.82 3.05 5.5 6.95-.35 4.9-6.12 9.63-10.2 11.1z"/>
+          </g>
+          <g data-part="littleTail"><path d="M30 71.55c-1.6-.65-3.15-.1-3.3 1.05-.15 1.2 1.15 1.9 3.45 1.5Z"/></g>
+          <path data-part="chest"/>
+          <path data-part="belly"/>
+          <ellipse data-part="tummy" cx="46.2" cy="70.1" rx="12.4" ry="6.85" stroke="none" fill="#fff1cf" opacity="0"/>
+          <path data-part="ribs" fill="none" stroke="#775339" stroke-width=".88" opacity="0" d="M38 64.5q1.95 1.58 4.24 1.28 M38.7 67.36q1.77 1.29 3.63 1.1 M54.24 64.5q-1.95 1.58-4.24 1.28 M53.55 67.36q-1.77 1.29-3.63 1.1"/>
+          <g data-part="hugPaws" opacity="0" stroke-width="1.4">
+            <path data-part="hugLeft"/><path data-part="hugRight" transform="translate(92.4 0) scale(-1 1)"/>
+          </g>
+          <g data-part="littleHead">
+            <path data-part="underChin" stroke="none" visibility="hidden"/>
+            <path data-part="headOutline"/>
+            <path data-part="earMarks" fill="none" d="M38.38 37.78q-.96.6-1.64 1.53 M54.31 37.92l.85 1.12 M30.78 47.58q1.1-2.55 2.5-3.95 M61.63 49.11q-2.24-2.63-3.29-5.43"/>
+            <path data-part="neckBand" d="M32.72 57.86c6.65 2.45 20.18 3.24 26.46.2" stroke="#fa8873" stroke-width="1.62" fill="none"/>
+            <g data-part="littleFace">
+              <g data-part="dots" fill="#211b16" stroke="none"><circle cx="39.85" cy="46.15" r=".93"/><circle cx="52.15" cy="45.95" r=".93"/></g>
+              <path data-part="lids" opacity="0" fill="none" stroke-width="1.14"/>
+              <path d="M44.9 45.8q.35-.65 1.36-.66 1.08-.03 1.31.6.13.75-1.27 1.67-1.41-.81-1.4-1.61z" fill="#211b16" stroke="none"/>
+              <path data-part="littleSmile" fill="none" stroke-width="1.25"/>
+              <ellipse data-part="oh" cx="46.25" cy="50.15" rx="1.55" ry="1.65" fill="#f79c88" stroke-width="1.15" opacity="0"/>
+              <g data-part="cheeks" fill="#e89680" stroke="none" opacity="0"><ellipse cx="35.95" cy="49.45" rx="1.5" ry=".6"/><ellipse cx="56.25" cy="49.2" rx="1.5" ry=".6"/></g>
+            </g>
+          </g>
+          <path data-part="armL" visibility="hidden"/><path data-part="armR" visibility="hidden"/>
+          <g data-part="snooze" visibility="hidden" fill="#777d9f" stroke="none" font-family="system-ui,sans-serif" font-weight="650">
+            <text x="61" y="35.5" font-size="4.2" class="jm-z1">z</text><text x="65" y="32" font-size="5" class="jm-z2">Z</text>
+          </g>
+        </g>
+      </svg>`;
+      const part=Object.fromEntries(Array.from(host.querySelectorAll('[data-part]'), el=>[el.dataset.part,el]));
+      const lastAttrs=Object.fromEntries(Object.keys(part).map(key=>[key,{}]));
+      const attr=(key,name,value)=>{
+        if(lastAttrs[key][name]!==value){part[key].setAttribute(name,value);lastAttrs[key][name]=value;}
+      };
+      const drawPath=(key,p,closed=false,edged=false)=>attr(key,'d',curve(p,closed,edged));
       let mode='quiet',age=0,now=0,blinkAge=1;
-      const dragUp=0, strides=4, period=.48;
-  function mitten(key,shape,amount,mirror,jiggle) {
-    const coords=arms.rest.map((v,i)=>{
-      const interior=i>=4 && i<10;
-      const p=blend(v,arms[shape][i],amount)+(i%2 && interior ? jiggle:0);
-      return num(mirror && !(i%2)?92.4-p:p);
-    });
-    let d='M'+coords[0]+' '+coords[1];
-    for(let i=2;i<coords.length;i+=4) d+='Q'+coords.slice(i,i+4).join(' ');
-    attr(key,'d',d);
+      let previousWeight,amount=0,thin=0,head,body,restingHead;
+      let puff=0, previousPuff=-1, turn=0, no=0;
+      const dragUp=0;
+  let displayedTouch=null, sourceTouch=null, displayedId=null;
+  function pawPoints(shape,strength) {
+    return arms.rest.map((coord,i)=>blend(coord,arms[shape][i],strength));
   }
-  function paintPortrait(t) {
+  // The paws keep a soft, rounded tip throughout the lift. Start at the
+  // chest, trace the small mitten, then join the ribcage at the same point.
+  // The first coordinate pair is the inner end of the line, not a finger.
+  const mitten = {
+    out:    [32.2,57.55, 30.5,56.2,28.3,54.65,26.52,55.05, 23.15,55.8,24.12,59.43,26.22,60.78, 28.38,62.17,29.13,63.45,29.13,65.52],
+    up:     [32.2,57.55, 30.05,56.42,29.55,52.25,26.91,52.12, 23.4,51.95,23.45,55.94,25.37,58.32, 27.83,61.37,29.13,62.48,29.13,65.52],
+    cup:    [33.2,60.6, 32.91,58.7,32.33,55.15,29.75,55.01, 26.76,54.85,26.06,57.92,27.28,60.63, 28.21,62.69,29.13,63.4,29.13,65.52],
+    cheek:  [33.56,61.5, 33.96,59.58,37.16,57.73,35.53,55.44, 33.92,53.17,30.9,54.44,29.61,57, 28.28,59.64,29.14,62.18,29.13,65.52],
+    peek:   [33.9,60.92, 34.39,58.63,38.72,56.44,36.26,53.75, 34.21,51.51,31.11,53.9,29.8,56.33, 28.41,58.91,29.13,62.32,29.13,65.52],
+    kiss:   [33.12,65.14, 35.99,64.98,40.93,65.71,40.58,62.13, 40.29,59.16,36.39,59.53,33.27,59.66, 30.07,59.8,29.19,62.53,29.13,65.52]
+  };
+  function softArm(shape,s,sweep,reach,base) {
+    const raised = unit(s);
+    const home=[32.2,57.55,...base];
+    const mix=(a,b,p)=>a.map((x,j)=>blend(x,b[j],p));
+    // Keep a curved route through the upright pose on the way in and out.
+    let pts,cover=0;
+    if(shape==='cheek'||shape==='peek'||shape==='kiss'){
+      const a=unit(raised*1.22);
+      const midway=shape==='kiss'?[32.1,63.5, 33.8,63.95,36.35,63.8,36.35,61.38, 36.35,58.47,32.85,57.33,30.34,58.84, 28.65,59.86,29.16,62.9,29.13,65.52]:mitten.cup;
+      pts=mix(mix(home,midway,a),mix(midway,mitten[shape],a),a);
+      cover=ease((a-.055)/.34);
+    }else{
+      const aim=shape==='hello'?[32.2,57.55,...arms.hello]:shape==='wave'?mitten.out:mitten.up;
+      pts=mix(home,aim,raised);
+    }
+    // Tiny anticipation, with no stretch at the wrist.
+    pts=mix(pts,mitten.out,.43*reach*(1-raised));
+    for(let j=1;j<=7;j++){
+      pts[2*j]+=.33*sweep*[0,.24,.78,1,1,1,.75,.28][j];
+    }
+    return {pts,cover};
+  }
+  function sampleTouch(reaction,t,greeting,id,gentle,hand) {
+    if(displayedId!==id){
+      sourceTouch=displayedTouch;
+      displayedId=id;
+    }
+    const pose=hand?rubPose(hand,age):touchPose(reaction,t);
+    const envelope=ease(t/.20)*(1-ease((t-.76)/.24));
+    if(!hand){
+      pose.tail=envelope*32*Math.sin(t*Math.PI*8);
+      pose.blush=envelope*.55;
+    }
+    // Respond before the longer gesture reaches its first peak.
+    const reach=hand?0:arc(age,0,.36);
+    if(!hand) {
+      pose.squash+=.083*arc(age,0,.19)-.024*arc(age,.10,.34);
+      pose.nodY+=.7*arc(age,0,.20);
+      pose.eyes=Math.max(pose.eyes,.9*reach);
+    }
+    if(gentle){
+      // Reduced motion keeps the body grounded and lets the expression change.
+      for(const ch of ['head','nodY','roll','lift','squash','face','sweepL','sweepR','tail','earL','earR'])pose[ch]=0;
+      pose.left*=.32;pose.right*=.32;
+    }
+    const mix=ease(age/.18);
+    for(const [i,side] of ['left','right'].entries()){
+      const shape=reaction.paws[i],sweep=i?pose.sweepR:pose.sweepL;
+      const base=pawPoints('hello',greeting);
+      const paw=softArm(shape,pose[side],sweep,reach*(gentle?.42:1),base);
+      const prev=sourceTouch?.[side+'Points'] || [32.2,57.55,...base];
+      pose[side+'Points']=mix<1?paw.pts.map((x,j)=>blend(prev[j],x,mix)):paw.pts;
+      pose[side+'Cover']=blend(sourceTouch?.[side+'Cover']||0,paw.cover,mix);
+    }
+    if(sourceTouch && mix<1){
+      for(const ch of [...touchChannels,'blush','tail'])pose[ch]=blend(sourceTouch[ch],pose[ch],mix);
+    }
+    displayedTouch=pose;
+    return pose;
+  }
+  // The belly stays planted as the paws fold in. Both sides use the
+  // same flank landmark as frontBody, also at the lightest weight.
+  function flankOffset() {
+    return hipOffset(amount,thin)+puff*(2.82+thin*1.75-1.23*Math.max(0,amount));
+  }
+  function tuckedPaws() {
+    // Fill up to the curved collar so no paw outline peeks through the chin.
+    attr('underChin','visibility',no?'visible':'hidden');
+    attr('ribs','visibility',no>.22?'hidden':'visible');
+    const close=ease((no-.22)/.78);
+    attr('hugPaws','opacity',num(ease((no-.25)/.46)));
+    if(!close)return;
+    const side=29.13-flankOffset();
+    const reach=1-.18*thin-.07*Math.max(0,-amount)+.09*Math.max(0,amount);
+    for (const [part,sign] of [['hugLeft',1],['hugRight',-1]]) {
+      const x=side+4.86-1.05*thin, y=58.08+.14*sign*turn;
+      const point=(u,v)=>num(x+u*reach*(.64+.36*close))+' '+num(y+1.5*(1-close)+v*(.62+.38*close));
+      attr(part,'d','M'+point(0,0)+' C'+point(2.34,1.97)+' '+point(5.95,4.79)+' '+point(5.47,7.67)
+        +' C'+point(4.93,10.93)+' '+point(1.03,10.75)+' '+point(-1.18,8.51));
+    }
+  }
+  function pawPath(points, right) {
+    const rootPoint=points.length===20?points.slice(0,2):null;
+    if(rootPoint)points=points.slice(2);
+    const pts=[];
+    const hip=flankOffset();
+    // In the tucked pose, round the shoulder directly into the flank.
+    const side=29.13-hip, top=head.v[0]+2.1;
+    const around=no ? [
+      top-1.74,56.91, side+2.64,57.74, side+.95,60.29,
+      side+.08,61.6, side-.18,62.82, side-.05,63.62,
+      side+.03,64.41, side+.22,64.93, side,65.52
+    ] : null;
+    for(let i=0;i<arms.rest.length;i+=2) {
+      // The short paw stays round as the shoulder and flank move apart.
+      const spread=hip*(amount>0 && !rootPoint
+        ? [.2,.52,.8,.91,1,1,1,1,1]
+        : [.13,.28,.37,.4,.47,.54,.71,.97,1])[i/2];
+      const heldIn=rootPoint && rootPoint[1]>58;
+      const handIn=heldIn ? .61 : 1;
+      const drape=heldIn?[.5,.5,.48,.48,.45,.35,.22,.05,0]:[.87,.75,.61,.55,.4,.31,.18,.05,0];
+      const upper=(head.side*handIn-hip*(amount>0 && !rootPoint ? .2 : .13));
+      let x=points[i]-spread-upper*drape[i/2];
+      let y=points[i+1]-(i===12?.18:i===14?.12:0)*Math.max(0,amount);
+      if(around) {
+        x=blend(x,around[i],no);
+        y=blend(y,around[i+1],no);
+      }
+      pts.push(num(right?92.4-x:x)+' '+num(y));
+    }
+    const base=(rootPoint?rootPoint[0]:32.2)-head.side*(rootPoint && rootPoint[1]>58 ? .61 : 1);
+    const joint=blend(base,top,no);
+    const shoulder=num(right?92.4-joint:joint)+' '+num(blend(rootPoint?rootPoint[1]:57.55,55.9,no));
+    const forward='C'+pts.slice(0,3).join(' ')+'C'+pts.slice(3,6).join(' ')+'C'+pts.slice(6,9).join(' ');
+    const back='C'+[pts[7],pts[6],pts[5]].join(' ')+'C'+[pts[4],pts[3],pts[2]].join(' ')+'C'+[pts[1],pts[0],shoulder].join(' ');
+    return {shoulder,forward,back};
+  }
+  function paintPortrait(t,greeting,touch) {
     const env=ease(t/.20)*(1-ease((t-.76)/.24));
     const weight=name=>mode===name?env:0;
-    const shy=weight('shy'),yawn=weight('yawn'),listen=weight('listen'),wave=weight('wave'),pet=weight('pet');
+    const shy=weight('shy'),yawn=weight('yawn'),listen=weight('listen'),wave=weight('wave');
     const flying=mode==='held',landing=mode==='land';
     const swing=Math.sin(now*5.3),bounce=landing?Math.sin(Math.PI*unit((t-.45)/.55))*.095:0;
-    const stretch=mode==='quiet'?1:flying?1.02:1+Math.sin(now*2.6)*.012-bounce;
-    const angle=flying?-5+2.4*swing:landing?-5*(1-ease(t/.56)):0;
-    const nod=shy*(4+2*Math.sin(age*8))+listen*(-10+2*swing)-yawn*6+pet*(4+3*swing);
-    attr('portrait','transform','translate(51.5 '+num(76-dragUp)+') scale(1.07) translate(-46 -79) translate(46 79) scale('+num(1+bounce*.55)+' '+stretch.toFixed(3)+') translate(-46 -79) rotate('+num(angle)+' 46 37)');
-    attr('littleHead','transform','translate(46 58) scale('+(flying?'1':'1.035 1.025')+') translate(-46 -58) rotate('+num(nod)+' 46 58) translate(0 '+num(shy*.7-yawn*.7)+')');
-    attr('littleFace','transform','translate('+num(-listen*1.3)+' '+num(yawn*.55)+')');
-    const shut=mode==='quiet'?0:Math.max(shy*.91,yawn,pet,blinkAge<.19?Math.sin(Math.PI*blinkAge/.19):0)*(flying?0:1);
+    const stretch=['quiet','sleep','eating','happy'].includes(mode)?1:flying?1.02:1+Math.sin(now*2.6)*.012-bounce;
+    const waveTilt = wave * (-5 + 2 * Math.sin(age * 8));
+    const angle=touch?touch.roll:flying?-5+2.4*swing:landing?-5*(1-ease(t/.56)):waveTilt;
+    const nod=no?turn*5.4:touch?touch.head:shy*(4+2*Math.sin(age*8))+listen*(-10+2*swing)-yawn*6;
+    attr('portrait','transform','translate(51.5 '+num(76-dragUp-(touch?touch.lift:0))+') scale(1.10) scale('+num(1+(touch?touch.squash:bounce)*.55)+' '+(touch?1-touch.squash:stretch).toFixed(3)+') translate(-46 -79) rotate('+num(angle)+' 46 '+(wave || touch ? 79 : 37)+')');
+    // Nod into the shoulders. Turn at cheek height so the trailing
+    // shoulder never has to stretch up to meet the moving collar.
+    const headPose=no
+      ? 'translate('+num(turn*1.19)+' '+num(no*2.46)+') rotate('+num(nod)+' 46 50) translate(0 50) scale(1 '+(1-.094*no).toFixed(3)+') translate(0 -50)'
+      : 'rotate('+num(nod)+' 46 58) translate(0 '+num(touch?touch.nodY:shy*.7-yawn*.7)+')';
+    attr('littleHead','transform',headPose);
+    attr('littleFace','transform','translate('+num(no?turn*(3.2-.62*thin):touch?touch.face:-listen*1.3)+' '+num(yawn*.55+no*2.64)+')');
+    const shut=no?no:touch?touch.eyes:mode==='sleep'||mode==='happy'?1:mode==='quiet'||mode==='eating'?0:Math.max(shy*.91,yawn,blinkAge<.19?Math.sin(Math.PI*blinkAge/.19):0)*(flying?0:1);
+    attr('lids','d',no?'M38.5 45.3l2.4 1.25-2.35 1.18 M53.5 45.2l-2.4 1.24 2.36 1.17':mode==='happy'||touch?'M38.2 46.6q1.65-2.1 3.35-.1 M50.5 46.35q1.65-2.1 3.35-.1':'M38.2 46.2q1.7 1.7 3.35 0 M50.5 46q1.65 1.7 3.35 0');
     attr('dots','opacity',num(1-shut));attr('lids','opacity',num(shut));
     attr('dots','transform','translate(46 46) scale('+(flying?1.19:1)+' '+num(flying?1.19:1-.73*shut)+') translate(-46 -46)');
-    const opened=flying?1:Math.max(yawn,landing?1-ease(t/.55):0);
-    attr('oh','opacity',num(opened));attr('oh','ry',num(1.65+1.15*yawn));
-    attr('littleSmile','opacity',num(1-opened));attr('cheeks','opacity',num(.22+shy*.67+pet*.48));
-    const tick=mode==='quiet'?0:(flying?21:shy?12:6)*Math.sin(now*(flying?15.7:pet?12:4.1));
-    attr('littleTail','transform','rotate('+num(tick)+' 32 70)');
-    attr('belly','d',flying?firstBelly:restBelly);
-    for(const k of ['armL','armR'])attr(k,'opacity',flying?0:1);
-    mitten('armL',shy?'cheek':yawn?'mouth':pet?'cheek':'low',Math.max(shy,yawn,pet,listen*.5),false,shy*Math.sin(age*12)*1.4);
-    mitten('armR',shy||pet?'cheek':wave?'wave':'low',Math.max(shy,pet,wave,yawn*.68),true,shy*Math.sin(age*12+.8)*1.4+wave*2.1*Math.sin(age*14));
+    const opened=touch?touch.mouth:flying||mode==='eating'?1:Math.max(yawn,landing?1-ease(t/.55):0);
+    attr('oh','opacity',num(opened));attr('oh','ry',num(mode==='eating'?1.15+.48*Math.sin(now*11):1.58+1.15*yawn));
+    attr('littleSmile','opacity',num(1-opened));attr('cheeks','opacity',num(Math.max(touch?touch.blush:shy*.40,amount*.26,no*.78,puff*.32)));
+    const tick=touch?touch.tail:mode==='quiet'?0:(flying?21:shy?12:6)*Math.sin(now*(flying?15.7:4.1));
+    attr('littleTail','transform','translate('+num(-hipOffset(amount,thin)*1.1+thin*.85-puff*(3.8+thin*2.1-2.5*Math.max(0,amount)))+' 0) rotate('+num(tick)+' 30 72)');
+    const welcome=flying?1:mode==='quiet'||mode==='happy'||mode==='eating'?greeting:0;
+    const resting=pawPoints(welcome?'hello':'low',Math.max(welcome,listen*.5));
+    tuckedPaws();
+    const restingLeft=shy||yawn?softArm('cheek',shy*(.8+.12*Math.sin(age*9))+yawn*.9,0,0,resting):null;
+    const restingRight=shy?softArm('cheek',shy*(.8+.12*Math.sin(age*9+.8)),0,0,resting):
+      wave?softArm('highFive',wave*(.8+.19*Math.sin(age*11)),1.7*wave*Math.cos(age*11),0,resting):null;
+    const left=pawPath(touch?.leftPoints || restingLeft?.pts || resting,false);
+    const right=pawPath(touch?.rightPoints || restingRight?.pts || (listen?arms.rest:resting),true);
+    const needsChest=touch || restingLeft || restingRight;
+    // Bridge the collar to the chest under the two independent forepaws.
+    // This stays behind the head, including when the chin tips upward.
+    if(needsChest) {
+      const dy=touch?touch.nodY:shy*.7-yawn*.7;
+      const a=nod*Math.PI/180, c=Math.cos(a), s=Math.sin(a);
+      const chin=(x,y)=>num(46+(x-46)*c-(y-58+dy)*s)+' '+num(58+(x-46)*s+(y-58+dy)*c);
+      const inset=Math.max(0,-amount)*2.95+thin*4.18;
+      const l=31+inset,r=61-inset;
+      attr('chest','d','M'+chin(head.v[0],57.7)+' Q'+l+' 59 '+l+' 64 L'+l+' 68 '+r+' 68 '+r+' 64 Q'+r+' 59 '+chin(head.v[42],57.89));
+    } else attr('chest','d','');
+    attr('belly','d','M'+left.shoulder+left.forward+body+right.back+(needsChest?'':'Q46 52 '+left.shoulder+'Z'));
+    // When a paw reaches the face its tip belongs in front of the cheek.
+    for (const [key,paw,cover] of [['armL',left,touch?.leftCover ?? restingLeft?.cover ?? 0],['armR',right,touch?.rightCover ?? restingRight?.cover ?? 0]]) {
+      attr(key,'visibility',cover?'visible':'hidden');
+      attr(key,'opacity',num(cover));
+      if (cover) attr(key,'d','M'+paw.shoulder+paw.forward);
+    }
   }
 
 
 
-    return function draw(action, elapsed, length, weight, hungry) {
-      mode=action;age=elapsed;now=elapsed;
-      blinkAge=(elapsed+.85)%3.2;
-      const t=unit(elapsed/length);
-      const girth=petGirth(weight);
-      const running=mode==='run'||(mode==='ready'&&t>.26)||(mode==='brake'&&t<.76);
-      attr('facing','opacity',running?1:0);attr('portrait','opacity',running?0:1);
-      if(!running) {
-        paintPortrait(t);
-        const bodyScale='translate(46 0) scale('+girth+' 1) translate(-46 0)';
-        for(const limb of ['belly','armL','armR']) attr(limb,'transform',bodyScale);
-        attr('littleSmile','d',hungry?'M46.2 47.2v1.65 M43.1 50.5q3.1-2.6 6.2 0': 'M46.2 47.1v1.3m-6.4.3c.8 2.2 5 2.15 6.4-.23 1.4 2.08 5.3 2.22 6.5-.08');
-        attr('shadow','rx',16.5*girth);attr('shadow','opacity',.20);
-        return;
-      }
-      attr('facing','transform','translate(51 0) scale('+girth+' 1) translate(-51 0)');
-      const runProgress=Math.min(strides-.00001,age/period);
-      const idx=Math.floor(runProgress);
-      const vector=mode==='run'?sequence(idx%2?poses.B:poses.A,runProgress-idx):
-        sequence(mode==='ready'?poses.ready:poses.brakeA,t);
+      return function draw(action,seconds,length,weight,hungry,greeting,heartOpacity,reaction=petReactions[0],strokeId=reaction,gentle=false,hand=null,tapAge=Infinity,roundness=0,refusal=0) {
+        mode=action;age=seconds;now=seconds;blinkAge=(seconds+.85)%3.2;
+        const t=unit(seconds/length);
+        no=mode==='refuse' ? refusal : 0;
+        turn=no*(gentle ? .22 : Math.sin(2*Math.PI*seconds/.445));
+        puff=roundness*(1+(gentle?0:.055*no*Math.cos(2*Math.PI*seconds/.445)));
+        if(previousWeight!==weight) {
+          previousWeight=weight;amount=bodyAmount(weight);
+          thin=ease((6-weight)/1.5);
+          previousPuff=-1;
+          head=faceShape(amount,thin);
+          restingHead=cheekLine(head);
+          attr('earMarks','d',head.folds);
+          attr('neckBand','d',head.collar);
+          attr('underChin','d',head.collar+' L'+(head.v[42]-.9)+' 55 '+(head.v[0]+1)+' 55 Z');
+          attr('cheeks','transform','translate(46 49) scale('+(1+.17*amount-.12*thin).toFixed(3)+' 1) translate(-46 -49)');
+        }
+        if(previousPuff!==puff) {
+          previousPuff=puff;
+          body=frontBody(amount,thin,puff);
+          attr('ribs','opacity',num(.59*thin*thin*(1-unit(puff))));
+          attr('tummy','opacity',num(.67*puff));
+          attr('tummy','rx',num((12.5+2.2*amount-1.48*thin)*(.8+.2*puff)));
+          attr('tummy','ry',num(5.1+1.45*puff));
+        }
+        const tapped=mode==='pet' && tapAge<1.25;
+        const heart=tapped?Math.max(heartOpacity,1-ease((tapAge-.88)/.37)):heartOpacity;
+        attr('heart','visibility',heart>0?'visible':'hidden');
+        attr('heart','opacity',num(heart));
+        const size=gentle?.75:.79+.16*arc(tapAge,0,.38);
+        attr('tapHeart','transform',tapped?'translate(46 32) scale('+num(size)+') translate(-46 -32)':'');
+        attr('snooze','visibility',mode==='sleep'?'visible':'hidden');
+        const running=mode==='run'||(mode==='ready'&&t>.26)||(mode==='brake'&&t<.76);
+        attr('facing','opacity',running?1:0);attr('portrait','opacity',running?0:1);
+        const touch=mode==='pet'?sampleTouch(reaction,t,greeting,strokeId,gentle,hand):null;
+        if(!touch){displayedTouch=null;sourceTouch=null;displayedId=null;}
+        if(!running) {
+          const movingEars=hand && touch && !gentle;
+          attr('headOutline','d',no?cheekLine(head,-1.22*turn,1.22*turn,no*thin):movingEars?cheekLine(head,num(touch.earL),num(touch.earR)):restingHead);
+          paintPortrait(t,greeting,touch);
+          attr('littleSmile','d',no>.45?'M46.2 47.2v1.22 M43.4 49.66q1.27.55 2.8-1.24 1.27 1.72 2.75 1.1':(hungry||thin>.82 && puff<.2)&&greeting<.5&&mode==='quiet'?'M46.2 47.2v1.65 M43.1 50.5q3.1-2.6 6.2 0':'M46.2 47.1v1.5 M39.5 48.65c.75 2.5 5.05 2.3 6.7-.2 1.35 2.45 5.7 2.7 6.5-.05');
+          const lift=touch?touch.lift:0;
+          attr('shadow','rx',16.5+amount*2.2-thin*3.6-lift*.32+2.8*puff);attr('shadow','opacity',.11-lift*.005);return;
+        }
+        const runProgress=age/strideSeconds;
+        const vector=mode==='run'?runPose(runProgress):sequence(mode==='ready'?poses.ready:poses.brakeA,t);
     let offset=0;
+    // Follow the tilt of the jaw. The first 19 landmarks are the head;
+    // the three folds and the collar use the same shifts as their roots.
+    const spread=amount*(amount>0?1:.87)-thin*.19;
+    const dx=vector[36]-vector[0],dy=vector[37]-vector[1];
+    const span=Math.max(1,Math.hypot(dx,dy)),ux=dx/span,uy=dy/span;
+    const deltas=[-1.74,-3.86,-3.64,-2.68,-2.1,-2,-1.8,-1.55,-1.42,0,
+                   1.42,1.55,1.8,2,2.04,2.11,2.48,3.78,1.74,
+                   1.59,1.4,1.15,.65,.26];
+    const links=[-2.1,-1.95,-1.6,-1.42,1.42,1.42,1.47,2.48,2.25,2.08,-1.74,-.84,.84,1.74];
     function take(n) {
-      const a=[];for(let i=0;i<n;i++) a.push([vector[offset++],vector[offset++]]);
+      const a=[];
+      for(let i=0;i<n;i++){
+        const j=offset/2,x=vector[offset++],y=vector[offset++];
+        const belly=ease((y-44)/14)*ease((74-y)/10);
+        let w=0,h=0;
+        if(j<24)w=deltas[j];
+        if(j>=36 && j<=40){
+          w=[-.25,-.52,-1.04,-1.48,-1.68][j-36];
+          // Give the swinging paw clearance below a wider cheek.
+          const swing=ease((49.4-vector[81])/5.3)*Math.max(0,amount);
+          w-=[0,.5,1.35,1.57,.68][j-36]*swing;
+          h=[0,1.5,2.68,3.1,2.9][j-36]*swing;
+        }
+        if(j>=41 && j<=54)w=links[j-41];
+        if(j===52 || j===53)h=amount*.92;
+        const k=spread*w;
+        const waist=thin*ease((y-50)/8)*ease((68-y)/7);
+        a.push([51+(x-51)*(1+.15*amount*belly-.17*waist+.125*puff*belly)+k*ux-h*uy,
+                y+(1.30*amount+1.45*puff)*belly+k*uy+h*ux]);
+      }
       return a;
     }
-    drawPath('outline',take(41),true,true);
+    const outline=take(41);
+    drawPath('outline',outline,true,true);
+    // Keep the light fur inside the moving flanks rather than fixed on the screen.
+    const right=outline[24], left=outline[35], lower=outline[30];
+    const midX=(right[0]+left[0])/2, midY=(right[1]+left[1])/2;
+    const centreX=midX*.56+lower[0]*.44, centreY=midY*.56+lower[1]*.44;
+    attr('runBellyLight','transform','matrix('+[
+      (right[0]-left[0])*.19,(right[1]-left[1])*.19,
+      (lower[0]-midX)*.20,(lower[1]-midY)*.24,centreX,centreY
+    ].map(num).join(' ')+')');
+    attr('runBellyLight','opacity',num(Math.max(0,amount)*.08+puff*.59));
     drawPath('farFold',take(4));drawPath('topFold',take(3));drawPath('nearFold',take(3));
     const collar=take(4);attr('collar','d','M'+point(collar[0])+'C'+collar.slice(1).map(point).join(' '));
-    drawPath('curl',take(4));drawPath('tail',take(6),true);
-    const [fx,fy,faceAngle,rise,sx,sy,curl,happy,blush]=vector.slice(offset);
+    drawPath('tail',take(6),true);
+    const [fx,fy,faceAngle,rise,sx,sy,happy,blush,farX,farY]=vector.slice(offset);
+    // A small rounded paw grows out of the far hip. The body masks its root as the legs pass.
+    const toeX=farX+(farX-51)*amount*.065, toeY=farY+.45*amount;
+    const legAngle=Math.atan2(toeY-57,toeX-52)*180/Math.PI;
+    const reach=Math.hypot(toeX-52,toeY-57);
+    attr('farFoot','d',`M0 -4.7 Q${num(reach*.54)} -4.4 ${num(reach)} -2.75
+      C${num(reach+3.4)} -2.6 ${num(reach+3.4)} 1.65 ${num(reach+.5)} 2.5
+      Q${num(reach*.5)} 4.95 0 4.9Z`);
+    attr('farFoot','transform','translate(52 57) rotate('+num(legAngle)+')');
     const rest=mode==='look' || mode==='wave';
     const breath=rest?Math.sin(now*2.6)*.0065:0;
     const height=dragUp+rise;
     const stretchX=(sx-breath*.45).toFixed(4),stretchY=(sy+breath).toFixed(4);
-    attr('figure','transform','translate(0 '+num(5-height)+') translate(51 71) scale('+stretchX+' '+stretchY+') translate(-51 -71)');
+    const runBlend = mode==='run' ? 1 : mode==='ready' ? ease(t) : 1-ease(t);
+    const lean = -4.5*runBlend;
+    attr('figure','transform','rotate('+num(lean)+' 51 76) translate(0 '+num(5-height)+') translate(51 71) scale('+stretchX+' '+stretchY+') translate(-51 -71)');
     attr('face','transform','translate('+num(fx)+' '+num(fy)+') rotate('+num(faceAngle)+')');
-    attr('curl','opacity',num(curl));
     const blink=blinkAge<.17?Math.sin(Math.PI*blinkAge/.17):0;
     attr('eyes','transform','scale(1 '+num(Math.max(.08,1-.94*blink))+')');
     attr('eyes','opacity',num(1-happy));attr('happyEyes','opacity',num(happy));attr('blush','opacity',num(blush));
-    attr('shadow','rx',num((16.5+(.99-sy)*11)/(1+height*.026)));
+    attr('shadow','rx',num((16.5+amount*1.7+(.99-sy)*11)/(1+height*.026)));
     attr('shadow','opacity',num(.215/(1+height*.076)));
     let dustOpacity=0;
     if(mode==='run' || mode==='brake') {
       const frac=mode==='run'?runProgress%1:t;
       const u=unit((frac-.18)/.82);
-      const travel=16;
-      const at=mode==='run'?57.9+u*travel:62.8+u*6;
-      const grow=.52+.52*u;
+      const travel=6.8;
+      const at=mode==='run'?58.8+u*travel:60.2+u*5;
+      const grow=.50+.38*u;
       dustOpacity=(mode==='run'?.67:.48)*ease(u/.20)*(1-ease((u-.36)/.64));
       attr('dust','transform','translate('+num(at)+' '+num(76.2-u*.65)+') scale('+num(grow)+' '+num(.65+u*.28)+')');
     }
     attr('dust','opacity',num(dustOpacity));
-  }
+  
+      };
     };
   })();
-
   function injectStyles() {
     if (document.getElementById('jm-pet-styles')) return;
     const style = document.createElement('style');
@@ -563,14 +990,12 @@
         outline: 2px solid #b16464;
         outline-offset: 2px;
       }
-      .jm-badge:hover {
-        transform: translateY(-2px);
-      }
       #jm-pet-root.jm-dragging .jm-badge {
         cursor: grabbing;
         transform: translateY(-7px) rotate(-5deg);
       }
       .jm-badge-svg-wrap {
+        transition: transform .18s ease;
         width: 100%;
         height: 100%;
         pointer-events: none;
@@ -668,6 +1093,7 @@
         font-weight: 600;
       }
 
+      .jm-stage, #jm-pet-root [data-act="pet"] {touch-action:manipulation}
       .jm-stage {
         position: relative;
         height: 146px;
@@ -688,6 +1114,7 @@
         background: linear-gradient(180deg, #e7eaf6 0%, #dce1f2 100%);
       }
       .jm-stage-dog {
+        touch-action:none;
         width: 116px;
         flex: 1 1 0;
         min-height: 0;
@@ -861,32 +1288,26 @@
       .jm-link-btn:hover { color: #d47f64; text-decoration: underline; }
 
       .jm-dog-svg { display: block; width: 100%; height: 100%; }
-      .jm-tail {
-        transform-box: fill-box;
-        transform-origin: right center;
-        animation: jm-wag var(--jm-wag-period, 2.1s) ease-in-out infinite;
-      }
       .jm-heart {
         transform-box: fill-box;
         transform-origin: center bottom;
         animation: jm-heart-float 2.8s ease-in-out infinite;
       }
-      .jm-heart-happy { animation: jm-heart-beat 0.65s ease-in-out infinite; }
 
       .jm-z1 { animation: jm-zzz 2.4s ease-in-out infinite; }
       .jm-z2 { animation: jm-zzz 2.4s ease-in-out 0.6s infinite; }
 
-      @keyframes jm-wag {
-        0%, 100% { transform: rotate(0deg); }
-        50% { transform: rotate(12deg); }
+      #jm-pet-root .jm-sleeping .jm-dog-svg, #jm-pet-root .jm-night .jm-dog-svg {
+        transform-origin: 50% 86%;
+        animation: jm-sleep-breath 3.2s ease-in-out infinite;
+      }
+      @keyframes jm-sleep-breath {
+        0%, 100% { transform: scale(1,1) }
+        50% { transform: scale(1.018,.958) }
       }
       @keyframes jm-heart-float {
         0%, 100% { transform: translateY(0); }
         50% { transform: translateY(-0.8px); }
-      }
-      @keyframes jm-heart-beat {
-        0%, 100% { transform: scale(1); }
-        45% { transform: scale(1.09); }
       }
       @keyframes jm-squish {
         0% { transform: scale(1, 1); }
@@ -937,18 +1358,18 @@
   }
 
   function init() {
+    if(document.getElementById('jm-pet-root')) return;
     injectStyles();
 
     let state = loadState();
     const initDigested = syncStateWithClock(state);
     let mood = 'idle';
     let moodTimer = null;
-    let closeTimer = null;
-    let panelPinned = false;
     let lastSleepFlag = isSleeping();
 
     const root = document.createElement('div');
     root.id = 'jm-pet-root';
+    root.dataset.petVersion = '2026-12-14-snug';
     root.innerHTML = `
       <div class="jm-panel pos-left pos-up" id="jm-panel">
         <div class="jm-header">
@@ -959,7 +1380,7 @@
           <span class="jm-status-tag" id="jm-status-tag"></span>
         </div>
 
-        <div class="jm-stage" id="jm-stage" title="点我摸摸头">
+        <div class="jm-stage" id="jm-stage" title="双击摸摸头">
           <div class="jm-speech" id="jm-speech">汪！可以按住我到处溜达哦~</div>
           <div class="jm-stage-dog" id="jm-stage-dog"></div>
         </div>
@@ -996,23 +1417,22 @@
         </div>
 
         <div class="jm-actions">
-          <button class="jm-btn jm-btn-primary" data-act="pet">✋ 摸摸头</button>
+          <button class="jm-btn jm-btn-primary" data-act="pet">双击摸摸头</button>
           <button class="jm-btn" data-act="kibble">🥣 狗粮 0.2斤</button>
           <button class="jm-btn" data-act="chicken">🍗 鸡胸 0.5斤</button>
           <button class="jm-btn" data-act="bone">🦴 肉骨 1.0斤</button>
         </div>
 
-        <div class="jm-tip">✨ 按住小鸡毛可全屏拖动，刷新页面自动回到原位</div>
+        <div class="jm-tip">双击摸摸头，轻划脸颊蹭蹭，长按拎起来</div>
 
         <div class="jm-footer-tools">
-          <button class="jm-link-btn" id="jm-skip-digest">⏩ 跳过4h消化</button>
           <button class="jm-link-btn" id="jm-toggle-sleep">🌙 预览睡觉</button>
-          <button class="jm-link-btn" id="jm-sim-starve">⏩ 3天饿瘦</button>
+          <button class="jm-link-btn" id="jm-sim-starve" title="每满 24 小时没投喂减 0.2 kg，最低 4.5 kg">⏩ 3天未喂</button>
           <button class="jm-link-btn" id="jm-reset">↺ 重置</button>
         </div>
       </div>
 
-      <button type="button" class="jm-badge" id="jm-badge" title="点击或悬停互动 · 按住可拖动"
+      <button type="button" class="jm-badge" id="jm-badge" title="双击摸摸，单击喂养，长按拖动"
               aria-controls="jm-panel" aria-expanded="false">
         <span class="jm-badge-dot" id="jm-badge-dot" aria-hidden="true"></span>
         <span class="jm-badge-svg-wrap" id="jm-badge-svg"></span>
@@ -1043,86 +1463,263 @@
       feedBtns: root.querySelectorAll('.jm-btn[data-act="kibble"], .jm-btn[data-act="chicken"], .jm-btn[data-act="bone"]')
     };
 
-    // Both portraits use the same inactivity clock. Feeding, naming and opening the
-    // panel continue to use the original pet state and event handlers.
-    const petViews = [
-      { host: els.badgeSvg, hit: els.badge, hovered: false },
-      { host: els.stageDog, hit: els.stageDog, hovered: false }
+    const views = [{host:els.badgeSvg,hit:els.badge},{host:els.stageDog,hit:els.stageDog}];
+    const reduced=window.matchMedia('(prefers-reduced-motion: reduce)');
+    let explicitStroke=false;
+    const moves=[
+      ['ready',.24],['run',14*strideSeconds],['brake',.38],['look',.8],
+      ['wave',1.75],['listen',1.65],['shy',1.65],['yawn',2.1],['look',.8]
     ];
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const quietPeriod = 60000;
-    const idleActions = [
-      ['shy',2.15], ['look',1.2], ['listen',2.15], ['look',1.2],
-      ['yawn',2.6], ['look',1.2], ['wave',1.85], ['look',1.2],
-      ['ready',.34], ['run',1.92], ['brake',.51], ['look',1.5]
-    ];
-    const cycleLength = idleActions.reduce((total, action) => total + action[1], 0);
-    let idleAt = performance.now() + quietPeriod;
-    let petTimer = 0;
-
-    function touchPet() {
-      idleAt = performance.now() + quietPeriod;
-      refreshPet();
+    const cycle=moves.reduce((sum,move)=>sum+move[1],0);
+    const stillMoves=['wave','listen','shy','yawn','look'];
+    let reaction=petReactions[0], strokeId=0, frameId=0;
+    let hand=null;
+    function singleInProgress(now){
+      return mood==='happy' && now-strokeAt<reaction.ms;
     }
-
-    function refreshPet() {
-      clearTimeout(petTimer);
-      if (document.hidden) return;
-      const open = root.classList.contains('jm-open');
-      const sleeping = isSleeping();
-      const hungry = getBodyStatus(state).isHungry;
-      const attention = petViews.some((v,i) => (!i || open) && (v.hovered || v.focused));
-      const remaining = idleAt - performance.now();
-      const free = !attention && !isDragging && !pointerDown && !sleeping && mood === 'idle' && !reduceMotion.matches;
-      const playing = free && remaining <= 0;
-      let action = 'quiet', elapsed = 0, duration = 1;
-      if (playing) {
-        elapsed = (-remaining / 1000) % cycleLength;
-        for (const [name, seconds] of idleActions) {
-          if (elapsed < seconds) { action = name; duration = seconds; break; }
-          elapsed -= seconds;
-        }
+    function guideRub(now,point) {
+      if(!hand){
+        clearTimeout(moodTimer);
+        mood='idle';
+        hand={
+          last:now,updated:now,x:0,y:0,goalX:0,goalY:0,trail:0,
+          strength:0,energy:0,rest:0,phase:0,wag:0,guided:0
+        };
+        strokeAt=now;
+        strokeId++;
+        setSpeech('再蹭一会儿～');
       }
-      petViews.forEach((view,i) => {
-        if (i && !open) return;
-        const held = !i && isDragging;
-        const heart = !held && (view.hovered || view.focused || (!i && pointerDown));
-        if (heart || held || sleeping || mood !== 'idle') {
-          const key = [held,heart,sleeping,mood,hungry,state.weight].join('/');
-          if (view.key !== key) {
-            view.host.innerHTML = buildXiaoJiMaoSVG(state,mood,held,heart);
-            view.key = key;
-            view.draw = null;
-          }
-          return;
-        }
-        const key = [action,state.weight,hungry].join('/');
-        if (!view.draw) view.draw = createPetPainter(view.host);
-        if (playing || key !== view.key) view.draw(action,elapsed,duration,state.weight,hungry);
-        view.key = key;
-      });
-      if (free) petTimer = setTimeout(refreshPet, playing ? 40 : Math.max(1,Math.ceil(remaining)));
-    }
-
-    for (const view of petViews) {
-      for (const eventName of ['pointerenter','pointerleave']) {
-        view.hit.addEventListener(eventName, e => {
-          if (e.pointerType === 'touch') return;
-          view.hovered = eventName === 'pointerenter';
-          touchPet();
-        });
+      hand.last=now;
+      idleAt=now+60000;
+      hand.hasPoint=!!point;
+      if(point){
+        hand.goalX=point.x;
+        hand.goalY=point.y;
       }
     }
-    els.badge.addEventListener('focus', () => {
-      petViews[0].focused = els.badge.matches(':focus-visible');
+
+    function updateRub(now) {
+      const gap=now-hand.last;
+      const dt=Math.max(0,Math.min(80,now-hand.updated));
+      hand.updated=now;
+      // Integrate from elapsed time so touch events and screen refresh need not match.
+      const follow=(value,goal,ms)=>value+(goal-value)*(-Math.expm1(-dt/ms));
+      hand.guided=follow(hand.guided,hand.hasPoint?1:0,98);
+      hand.phase+=dt*(.0042+.0017*hand.energy);
+      const freeSway=.78*Math.sin(hand.phase-.25);
+      const target=freeSway+(hand.goalX-freeSway)*hand.guided;
+      hand.x=follow(hand.x,target,76);
+      hand.y=follow(hand.y,hand.goalY*hand.guided,92);
+      hand.trail=follow(hand.trail,hand.x,148);
+      const speed=Math.min(1,Math.abs(hand.x-hand.trail)*2.5+Math.abs(target-hand.x));
+      hand.energy=follow(hand.energy,speed,145);
+      hand.wag+=dt*(.0068+.0066*hand.energy);
+      hand.rest=follow(hand.rest,gap>150?1:0,145);
+      const releasing=gap>870;
+      hand.strength=follow(hand.strength,releasing?0:1,releasing?155:95);
+      if(gap>1750 || (releasing && hand.strength<.007)){
+        hand=null;
+        strokeAt=-Infinity;
+      }
+    }
+
+    function contactPoint(e,hit) {
+      const box=hit.getBoundingClientRect();
+      const scale=Math.min(box.width/64,box.height/82);
+      if(!scale)return null;
+      const clamp=v=>Math.max(-1,Math.min(1,v));
+      return {
+        x:clamp((e.clientX-box.left-box.width/2)/(18*scale)),
+        y:clamp((e.clientY-box.top-box.height/2-1.8*scale)/(14*scale))
+      };
+    }
+    function strokeAtPoint(now,e,hit) {
+      const point=contactPoint(e,hit);
+      if(!point || isDragging || isSleeping() || (mood!=='idle'&&!singleInProgress(now)))return;
+      clearTap();
+      if(!hand && !singleInProgress(now)){
+        explicitStroke=true;
+        tapAt=-Infinity;
+        state.petCount+=1;
+        state.lastVisit=Date.now();
+        saveState(state);
+      }
+      guideRub(now,point);
       touchPet();
+    }
+    function startStroke(next,now) {
+      reaction=next;
+      hand=null;
+      strokeAt=now;
+      strokeId++;
+      setTempMood('happy',reaction.ms);
+      setSpeech(reaction.speech);
+    }
+    let idleAt=performance.now()+60000,strokeAt=-Infinity,wakeTimer=0;
+    let tapAt=-Infinity;
+    // One shared display weight for both views. Never write interpolation
+    // frames to the feeding state or move the 60-second activity deadline.
+    let displayKg=state.weight,fromKg=state.weight,toKg=state.weight,changeAt=0;
+    function sampleWeight(now,instant) {
+      if(state.weight!==toKg){
+        fromKg=displayKg;toKg=state.weight;changeAt=now;
+      }
+      const u=instant?1:Math.min(1,(now-changeAt)/410);
+      displayKg=u===1?toKg:fromKg+(toKg-fromKg)*u*u*(3-2*u);
+      return displayKg!==toKg;
+    }
+    // This visual state is independent of saved body weight and digestion.
+    let fullnessView=bellyLevel(state), startView=fullnessView, goalView=fullnessView, fillAt=-Infinity;
+    let shakeAt=-Infinity, shakeEnd=-Infinity, riseAt=-Infinity, shakeFrom=0;
+    function shakeStrength(now) {
+      return blend(shakeFrom,1,ease((now-riseAt)/128))*ease((shakeEnd-now)/260);
+    }
+    function sampleBelly(now,instant) {
+      const target=bellyLevel(state);
+      if(target!==goalView) {
+        startView=fullnessView;goalView=target;fillAt=now;
+      }
+      const progress=instant ? 1 : unit((now-fillAt)/620);
+      fullnessView=progress===1 ? goalView : blend(startView,goalView,ease(progress));
+      return progress<1;
+    }
+    function refuseMeal(message) {
+      const now=performance.now();
+      const ongoing=mood==='refuse' && now<shakeEnd;
+      shakeFrom=ongoing?shakeStrength(now):0;
+      if(!ongoing)shakeAt=now;
+      riseAt=now;
+      els.stageDog.classList.remove('jm-squish');
+      shakeEnd=now+1290;
+      hand=null;
+      strokeAt=-Infinity;
+      idleAt=now+60000;
+      setTempMood('refuse',1290);
+      render(message);
+    }
+    function touchPet(){idleAt=performance.now()+60000;if(!frameId)refreshPet();}
+    function refreshPet(){
+      clearTimeout(wakeTimer);
+      if(frameId)cancelAnimationFrame(frameId);
+      frameId=0;
+      if(document.hidden)return;
+      const now=performance.now(),left=idleAt-now;
+      const open=root.classList.contains('jm-open'),sleeping=isSleeping();
+      const hungry=getBodyStatus(state).isHungry,lightweight=reduced.matches;
+      const resizing=sampleWeight(now,reduced.matches);
+      const filling=sampleBelly(now,reduced.matches);
+      const refusing=!sleeping && !isDragging && mood==='refuse';
+      const refusal=refusing ? (lightweight?1:shakeStrength(now)) : 0;
+      if(hand){
+        if(isDragging || sleeping || mood!=='idle' || !Number.isFinite(strokeAt))hand=null;
+        else updateRub(now);
+      }
+      const since=now-strokeAt;
+      const stroking=!!hand || (singleInProgress(now)&&!isDragging&&!sleeping);
+      if(!stroking)explicitStroke=false;
+      const free=!hand&&!sleeping&&!isDragging&&!pointerDown&&mood==='idle';
+      let action='quiet',age=0,length=1,delay=Infinity;
+      if(stroking){
+        action='pet';length=reaction.ms/1000;age=since/1000;
+      }else if(free&&left<=0){
+        if(lightweight){
+          action=stillMoves[Math.floor(-left/5500)%stillMoves.length];
+          age=.72;length=1.8;delay=5500-((-left)%5500);
+        }else{
+          age=(-left/1000)%cycle;
+          for(const [name,seconds] of moves){if(age<seconds){action=name;length=seconds;break;}age-=seconds;}
+          delay=40;
+        }
+      }else if(free) delay=left;
+      if(refusing){action='refuse';age=(now-shakeAt)/1000;length=1.29;}
+      root.dataset.petAction=sleeping?'sleep':isDragging?'held':action;
+      root.dataset.fullness=String(state.fullness);
+      root.dataset.petReaction=hand?rubReaction.name:stroking?reaction.name:'';
+      root.dataset.idleDeadline=String(idleAt);
+      views.forEach((v,i)=>{
+        if(i&&!open)return;
+        const held=!i&&isDragging;
+        const heart=!held&&(!!pendingTap || (left>0||pointerDown)&&(v.hovered||v.focused||(!i&&pointerDown)));
+        const pose = held ? 'held' : sleeping ? 'sleep' : stroking ? 'pet' : mood==='idle' ? action : mood;
+        const target = heart && !stroking && !refusing ? 1 : 0;
+        // Interpolate from the current pose even when the pointer reverses mid-greeting.
+        if (!v.draw) {
+          v.draw=createPetPainter(v.host);
+          v.greeting=0; v.from=0; v.goal=0; v.start=now;
+        }
+        if (v.goal!==target) {
+          v.from=v.greeting; v.goal=target; v.start=now;
+        }
+        const progress=lightweight?1:Math.min(1,(now-v.start)/190);
+        const eased=progress*progress*(3-2*progress);
+        v.greeting=v.from+(v.goal-v.from)*eased;
+        if (progress<1 && v.from!==v.goal) delay=Math.min(delay,25);
+        const cycling=!lightweight&&(pose==='held'||pose==='eating'||pose==='happy');
+        if (cycling) delay=Math.min(delay,50);
+        const key=[pose,stroking?strokeId:0,displayKg,fullnessView,hungry,v.greeting].join('/');
+        if (stroking||key!==v.key||cycling||(!lightweight&&action!=='quiet')) {
+          const seconds=cycling ? now/1000 : age;
+          v.draw(pose,seconds,length,displayKg,hungry,v.greeting,
+            held ? 0 : v.greeting,hand?rubReaction:reaction,strokeId,lightweight&&!explicitStroke,hand,(now-tapAt)/1000,fullnessView,refusal);
+        }
+        v.key=key;
+      });
+      if(resizing || filling || (refusing && !lightweight) || stroking || (!lightweight && delay===25) || (!lightweight && free && left<=0 && action!=='quiet')){
+        // A throttled frame callback can otherwise outlast the entire gesture.
+        // The callback that fires first cancels its twin at the start of refreshPet.
+        if(typeof requestAnimationFrame==='function')frameId=requestAnimationFrame(refreshPet);
+        delay=frameId?50:20;
+      }
+      if(Number.isFinite(delay))wakeTimer=setTimeout(refreshPet,Math.max(1,Math.ceil(delay)));
+    }
+    for(const v of views){
+      let anchor=null,lastMove=0,entered=-Infinity;
+      const reset=()=>{anchor=null;lastMove=0;};
+      v.hit.addEventListener('pointerenter',e=>{
+        reset();
+        if(e.pointerType!=='touch'){entered=performance.now();v.hovered=true;touchPet();}
+      });
+      v.hit.addEventListener('pointerleave',e=>{
+        reset();
+        if(e.pointerType!=='touch'){v.hovered=false;touchPet();}
+      });
+      v.hit.addEventListener('pointercancel',reset);
+      v.hit.addEventListener('pointermove',e=>{
+        const onScreen=e.pointerType==='touch';
+        if((onScreen && v.hit===els.badge) || isDragging || pointerDown || isSleeping())return;
+        const now=performance.now();
+        if(!onScreen)v.hovered=true;
+        // Crossing the transparent margin should still show the hover heart.
+        const box=v.hit.getBoundingClientRect();
+        const scale=Math.min(box.width/64,box.height/82);
+        const x=(e.clientX-box.left-box.width/2)/scale;
+        const y=(e.clientY-box.top-box.height/2)/scale;
+        if(!hand && (Math.abs(x)>22 || y < -10 || y>32)){
+          reset();touchPet();return;
+        }
+        if(pendingTap && nearTap(pendingTap,v.hit,e)) {reset();return;}
+        // Crossing the face on the way to a click is not a separate stroke.
+        if(!anchor || now-lastMove>520 || (!hand && !onScreen && now-entered<135))anchor={x,y};
+        lastMove=now;
+        if(hand || Math.hypot(x-anchor.x,y-anchor.y)>5.5){
+          strokeAtPoint(now,e,v.hit);
+        }else{
+          touchPet();
+        }
+      });
+    }
+    els.badge.addEventListener('focus',()=>{views[0].focused=els.badge.matches(':focus-visible');touchPet();});
+    els.badge.addEventListener('blur',()=>{views[0].focused=false;touchPet();});
+    root.addEventListener('pointerdown',touchPet,true);root.addEventListener('click',touchPet,true);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        clearTap();onDragEnd();
+        for (const view of views) view.hovered = false;
+      }
+      refreshPet();
     });
-    els.badge.addEventListener('blur', () => { petViews[0].focused = false; touchPet(); });
-    root.addEventListener('pointerdown', touchPet, true);
-    root.addEventListener('click', touchPet, true);
-    document.addEventListener('visibilitychange', refreshPet);
-    reduceMotion.addEventListener?.('change', refreshPet);
-
+    window.addEventListener('pageshow',refreshPet);
+    reduced.addEventListener?.('change',refreshPet);
     // 根据当前拖动位置智能翻转面板展开方向，避免超出屏幕
     function updatePanelDirection() {
       if (window.innerWidth <= 600) return;
@@ -1136,11 +1733,10 @@
     }
 
     function setPanelOpen(open) {
-      clearTimeout(closeTimer);
       if (open) updatePanelDirection();
-      else panelPinned = false;
       root.classList.toggle('jm-open', open);
       els.badge.setAttribute('aria-expanded', String(open));
+      if(!open) views[1].hovered=false;
       refreshPet();
     }
 
@@ -1177,8 +1773,8 @@
         els.digestFill.style.width = `${pct.toFixed(1)}%`;
       } else {
         els.digestBox.classList.remove('active');
-        els.digestText.textContent = '胃里空空 · 单顿上限 1.0 斤';
-        els.digestTimer.textContent = '可投喂';
+        els.digestText.textContent = isFull(state) ? '已经吃饱啦' : '单顿上限 1.0 斤';
+        els.digestTimer.textContent = isFull(state) ? '等一等' : '可投喂';
         els.digestFill.style.width = '0%';
       }
     }
@@ -1189,7 +1785,7 @@
 
 
       els.name.textContent = state.name;
-      els.badge.setAttribute('aria-label', `与${state.name}互动`);
+      els.badge.setAttribute('aria-label', `双击摸摸${state.name}，单击或按下方向键打开喂养面板`);
       els.statusTag.textContent = status.label;
       els.statusTag.style.background = status.color;
 
@@ -1203,20 +1799,21 @@
       } else if (sleeping) {
         els.badgePill.textContent = '💤 睡觉中';
       } else if (state.digestingJin > 0) {
-        els.badgePill.textContent = `⏳ ${state.weight.toFixed(1)}kg`;
+        els.badgePill.textContent = `⏳ ${formatKg(state.weight)}kg`;
       } else {
-        els.badgePill.textContent = `${state.weight.toFixed(1)}kg`;
+        els.badgePill.textContent = `${formatKg(state.weight)}kg`;
       }
 
       els.badgeDot.classList.toggle('show', !sleeping && status.isHungry);
 
-      els.weightVal.textContent = `${state.weight.toFixed(1)} kg`;
-      els.fullnessVal.textContent = `${Math.round(state.fullness)}%`;
+      els.weightVal.textContent = `${formatKg(state.weight)} kg`;
+      els.fullnessVal.textContent = `${round1(state.fullness)}%`;
       els.barFill.style.width = `${Math.min(100, Math.max(0, state.fullness))}%`;
 
       updateDigestUI();
 
-      const cantEatMore = sleeping || state.digestingJin >= MAX_MEAL_JIN;
+      const cantEatMore = sleeping || isFull(state) || state.digestingJin >= MAX_MEAL_JIN;
+      root.querySelector('#jm-sim-starve').hidden=state.digestingJin>0;
       els.feedBtns.forEach((btn) => btn.classList.toggle('jm-dimmed', cantEatMore));
 
       els.toggleSleepBtn.textContent = sleeping
@@ -1227,10 +1824,12 @@
         setSpeech(customSpeech);
       } else if (sleeping) {
         setSpeech('呼噜呼噜…23点啦，早8点起床陪你们玩 💤');
+      } else if (isFull(state) && mood === 'idle') {
+        setSpeech('肚子饱饱的，摸摸我吧～');
       } else if (state.digestingJin > 0 && mood === 'idle') {
         setSpeech(`正在消化 ${state.digestingJin.toFixed(1)} 斤美食，4小时后长肉~`);
       } else if (status.isHungry && mood === 'idle') {
-        setSpeech('好久没来看小鸡毛啦，肚子咕咕叫…');
+        setSpeech('肚子咕咕叫，给我吃点东西吧～');
       }
     }
 
@@ -1243,7 +1842,7 @@
       }, duration);
     }
 
-    function handlePet() {
+    function handlePet(point=null) {
       state.petCount += 1;
       state.lastVisit = Date.now();
       saveState(state);
@@ -1259,52 +1858,62 @@
         return;
       }
 
-      setTempMood('happy', 2000);
-      triggerSquish();
-      spawnFloat('💛');
-      const lines = [
-        '呜呼~ 好舒服，小鸡毛尾巴摇成电风扇啦！',
-        '贴贴！最喜欢你们来看我啦~',
-        '再揉揉耳朵嘛，我是最软乎的小金毛！',
-        '开心到原地转圈圈！汪汪！'
-      ];
-      render(lines[state.petCount % lines.length]);
+      const next=petReactions[(state.petCount-1)%petReactions.length], now=performance.now();
+      idleAt=now+60000;
+      tapAt=now;
+      if(hand || singleInProgress(now))guideRub(now,point);
+      else startStroke(next,now);
+      render();
+
     }
 
     function handleFeed(foodJin, emoji, foodName) {
+      const mealTime = Date.now();
+      syncStateWithClock(state, mealTime);
       if (isSleeping()) {
         spawnFloat('💤');
         render(`嘘~ ${state.name}睡着啦，明早 8 点醒来再喂吧 💤`);
         return;
       }
 
+      // Check satiety first. A refused portion cannot restart either clock.
+      if (isFull(state)) {
+        refuseMeal('吃不下啦，肚子都圆了～');
+        return;
+      }
       const currentJin = state.digestingJin || 0;
       const remainCapacity = round1(MAX_MEAL_JIN - currentJin);
 
       if (remainCapacity <= 0) {
-        render('这顿已经吃满 1 斤啦！等 4 小时消化完再喂吧~');
+        refuseMeal('这顿已经吃满 1 斤啦，等我消化完吧～');
         return;
       }
 
       if (foodJin > remainCapacity) {
-        render(`装不下啦！这顿最多吃 1 斤，还能再吃 ${remainCapacity.toFixed(1)} 斤~`);
+        refuseMeal(`装不下啦！这顿最多吃 1 斤，还能再吃 ${remainCapacity.toFixed(1)} 斤~`);
         return;
       }
 
-      const now = Date.now();
+      const now = mealTime;
       state.digestingJin = round1(currentJin + foodJin);
       state.digestStartTime = now;
       state.digestEndTime = now + DIGEST_DURATION_MS;
       state.fullness = Math.min(100, round1(state.fullness + foodJin * 55));
       state.feedCount += 1;
+      state.lastFedAt = now;
+      state.chargedDays = 0;
+      state.fullnessAt = now;
       state.lastVisit = now;
       saveState(state);
 
+      strokeAt=-Infinity;
       setTempMood('eating', 2000);
       triggerSquish();
       spawnFloat(emoji);
 
-      if (state.digestingJin >= MAX_MEAL_JIN) {
+      if (isFull(state)) {
+        render('吃饱啦，肚子圆滚滚～');
+      } else if (state.digestingJin >= MAX_MEAL_JIN) {
         render(`炫完${foodName}刚好 1 斤！4小时消化完就长肉啦~`);
       } else {
         render(`啊呜！吃了${foodName}，还需消化4小时才会长胖哦~`);
@@ -1319,20 +1928,15 @@
     let startLeft = 0;
     let startTop = 0;
 
-    let grabTimer;
+    let grabTimer, fingerStroking=false;
     function liftBadge() {
-      if (!pointerDown || hasMoved) return;
-      hasMoved = true;
-      isDragging = true;
+      if(!pointerDown || hasMoved || fingerStroking) return;
+      clearTap();hasMoved=true;isDragging=true;strokeAt=-Infinity;
       root.classList.add('jm-dragging');
       setPanelOpen(false);
-      root.style.left = startLeft + 'px';
-      root.style.top = startTop + 'px';
-      root.style.right = 'auto';
-      root.style.bottom = 'auto';
-      render();
+      root.style.left=startLeft+'px';root.style.top=startTop+'px';
+      root.style.right='auto';root.style.bottom='auto';render();
     }
-
     function getClientXY(e) {
       if (e.touches && e.touches.length > 0) {
         return { x: e.touches[0].clientX, y: e.touches[0].clientY };
@@ -1342,17 +1946,17 @@
 
     function onDragStart(e) {
       if (e.type === 'mousedown' && e.button !== 0) return;
+      if(e.touches?.length>1){clearTap();onDragEnd();return;}
       const pt = getClientXY(e);
       const rect = root.getBoundingClientRect();
       pointerDown = true;
-      touchPet();
+      fingerStroking=false;
       hasMoved = false;
       startX = pt.x;
       startY = pt.y;
       startLeft = rect.left;
       startTop = rect.top;
-      clearTimeout(grabTimer);
-      grabTimer = setTimeout(liftBadge, 290);
+      clearTimeout(grabTimer);grabTimer=setTimeout(liftBadge,290);touchPet();
     }
 
     function onDragMove(e) {
@@ -1361,7 +1965,17 @@
       const dx = pt.x - startX;
       const dy = pt.y - startY;
 
-      if (!hasMoved && Math.hypot(dx, dy) > 5) liftBadge();
+      const moved=Math.hypot(dx,dy)>(e.type==='touchmove'?8:5);
+      // A swipe pets the dog. Holding the badge first still picks it up.
+      if(e.type==='touchmove' && !isDragging && (fingerStroking || moved) && !isSleeping()){
+        clearTimeout(grabTimer);
+        fingerStroking=true;
+        hasMoved=true;
+        if(e.cancelable)e.preventDefault();
+        strokeAtPoint(performance.now(),e.touches[0],els.badge);
+        return;
+      }
+      if(!hasMoved && moved)liftBadge();
 
       if (hasMoved) {
         if (e.cancelable) e.preventDefault();
@@ -1375,10 +1989,22 @@
       }
     }
 
-    function onDragEnd() {
+    function onDragEnd(e) {
       if (!pointerDown) return;
       clearTimeout(grabTimer);
       pointerDown = false;
+      if(e?.type==='touchcancel')clearTap();
+      if(e?.type==='touchend' && e.changedTouches?.length && e.cancelable){
+        // Avoid the delayed compatibility mouse events on mobile WebKit.
+        e.preventDefault();
+        if(!hasMoved && !fingerStroking && !isDragging)tapPet(els.badge,e.changedTouches[0]);
+      }
+      if(fingerStroking){
+        fingerStroking=false;
+        // The next pointer down clears hasMoved. Ignore the tap synthesized after a swipe.
+        touchPet();
+        return;
+      }
       touchPet();
       if (isDragging) {
         isDragging = false;
@@ -1390,14 +2016,14 @@
       }
     }
 
-    window.addEventListener('blur', onDragEnd);
+    window.addEventListener('blur',onDragEnd);
     els.badge.addEventListener('mousedown', onDragStart);
     window.addEventListener('mousemove', onDragMove);
     window.addEventListener('mouseup', onDragEnd);
 
     els.badge.addEventListener('touchstart', onDragStart, { passive: true });
     window.addEventListener('touchmove', onDragMove, { passive: false });
-    window.addEventListener('touchend', onDragEnd);
+    window.addEventListener('touchend', onDragEnd,{passive:false});
     window.addEventListener('touchcancel', onDragEnd);
 
     // 窗口缩放时保证被拖走的小狗不会跑出可视区域
@@ -1412,39 +2038,97 @@
       updatePanelDirection();
     });
 
-    // 鼠标悬停可临时查看，单击会固定面板，触屏直接点按开关。
-    root.addEventListener('pointerenter', (e) => {
-      if (e.pointerType === 'mouse' && !isDragging) setPanelOpen(true);
-    });
-    root.addEventListener('pointerleave', (e) => {
-      if (e.pointerType === 'mouse' && !panelPinned) {
-        closeTimer = setTimeout(() => setPanelOpen(false), 260);
+    // One recognizer for mouse clicks and finger taps. Do not let a browser's
+    // click, click, dblclick sequence play two reactions or open the panel.
+    const pairMs=410;
+    let pendingTap=null, lastPair=null;
+    function clearTap() {
+      if(pendingTap)clearTimeout(pendingTap.timer);
+      pendingTap=null;
+    }
+    function nearTap(first,el,e) {
+      return first && first.el===el && Math.hypot(e.clientX-first.x,e.clientY-first.y)<24;
+    }
+    function confirmPet(el,e) {
+      clearTap();
+      const now=performance.now();
+      lastPair={el,time:now};
+      const hit=el===els.badge?els.badge:el===els.stage?els.stageDog:null;
+      const point=hit && e?contactPoint(e,hit):null;
+      if(el===els.badge && root.classList.contains('jm-open'))setPanelOpen(false);
+      // This gesture explicitly requests a full animation for just this stroke.
+      explicitStroke=true;
+      handlePet(point && Math.abs(point.x)>.22 ? point : null);
+    }
+    function tapPet(el,e) {
+      const now=performance.now();
+      if(nearTap(pendingTap,el,e) && (now-pendingTap.time<=pairMs || pendingTap.secondDown)){
+        confirmPet(el,e);
+        return;
+      }
+      clearTap();
+      pendingTap={el,time:now,x:e.clientX,y:e.clientY};
+      pendingTap.timer=setTimeout(()=>{
+        clearTap();
+        if(el===els.badge && !isDragging){
+          setPanelOpen(!root.classList.contains('jm-open'));
+        }
+        refreshPet();
+      },pairMs);
+      refreshPet();
+    }
+    function bindPet(el) {
+      el.addEventListener('pointerdown',e=>{
+        if(nearTap(pendingTap,el,e) && performance.now()-pendingTap.time<=pairMs){
+          pendingTap.secondDown=true;
+          clearTimeout(pendingTap.timer);
+          pendingTap.timer=setTimeout(clearTap,460);
+        }
+      });
+      el.addEventListener('pointercancel',clearTap);
+      el.addEventListener('click',e=>{
+        e.stopPropagation();
+        if(el===els.badge && hasMoved && e.detail)return;
+        if(e.detail===0 && !e.pointerType){confirmPet(el,null);return;}
+        tapPet(el,e);
+      });
+      el.addEventListener('dblclick',e=>{
+        e.preventDefault();
+        e.stopPropagation();
+        if(el===els.badge && hasMoved)return;
+        if(lastPair?.el===el && performance.now()-lastPair.time<160)return;
+        confirmPet(el,e);
+      });
+    }
+    bindPet(els.badge);
+    bindPet(els.stage);
+    bindPet(root.querySelector('[data-act="pet"]'));
+    els.badge.addEventListener('keydown',e=>{
+      if(e.key==='ArrowDown'){
+        e.preventDefault();
+        clearTap();
+        setPanelOpen(true);
+        root.querySelector('[data-act="pet"]').focus();
       }
     });
-
-    // 点击副标切换展开/收起（若刚刚在拖动则忽略）
-    els.badge.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (hasMoved) return;
-      panelPinned = !panelPinned;
-      setPanelOpen(panelPinned);
+    document.addEventListener('pointerdown',e=>{
+      if(pendingTap && !pendingTap.el.contains(e.target))clearTap();
+    },true);
+    window.addEventListener('blur',clearTap);
+    document.addEventListener('click',e=>{
+      if(!root.contains(e.target)){clearTap();setPanelOpen(false);}
     });
-    document.addEventListener('click', (e) => {
-      if (!root.contains(e.target)) setPanelOpen(false);
-    });
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && root.classList.contains('jm-open')) {
-        if (root.contains(document.activeElement)) els.badge.focus();
+    document.addEventListener('keydown',e=>{
+      if(e.key==='Escape') {
+        clearTap();
+        if(root.contains(document.activeElement))els.badge.focus();
         setPanelOpen(false);
       }
     });
 
-    els.stage.addEventListener('click', handlePet);
-
-    root.querySelectorAll('.jm-btn').forEach((btn) => {
+    root.querySelectorAll('.jm-btn:not([data-act=pet])').forEach((btn) => {
       btn.addEventListener('click', () => {
         const act = btn.dataset.act;
-        if (act === 'pet') handlePet();
         if (act === 'kibble') handleFeed(0.2, '🥣', '0.2斤狗粮');
         if (act === 'chicken') handleFeed(0.5, '🍗', '0.5斤鸡胸');
         if (act === 'bone') handleFeed(1.0, '🦴', '1斤大肉骨');
@@ -1460,71 +2144,83 @@
       }
     });
 
-    root.querySelector('#jm-skip-digest').addEventListener('click', () => {
-      if (state.digestingJin <= 0) {
-        render('现在胃里空空的，先喂点吃的再测试消化变胖吧~');
-        return;
-      }
-      state.digestEndTime = Date.now() - 1000;
-      const done = syncStateWithClock(state);
-      if (done) {
-        setTempMood('happy', 2500);
-        triggerSquish();
-        spawnFloat('✨');
-        render(`消化完毕！吸收了 ${done.eatenJin.toFixed(1)} 斤，体重 +${done.actualGain.toFixed(2)}kg！`);
-      }
-    });
-
     els.toggleSleepBtn.addEventListener('click', () => {
+      strokeAt=-Infinity;
       sleepTestToggle = !sleepTestToggle;
       mood = 'idle';
       render(isSleeping() ? '已切到夜间睡眠预览（23:00-08:00自动生效）💤' : '已切回清醒状态，汪！');
     });
 
-    root.querySelector('#jm-sim-starve').addEventListener('click', () => {
-      const shiftMs = 72 * 3600 * 1000;
-      state.lastVisit = Date.now() - shiftMs;
-      if (state.digestEndTime) state.digestEndTime -= shiftMs;
-      if (state.digestStartTime) state.digestStartTime -= shiftMs;
+    function advanceUnfed(days) {
+      if(state.digestingJin>0)return;
+      const shift = days * DAY_MS;
+      for (const field of ['lastFedAt', 'fullnessAt']) {
+        if (Number.isFinite(state[field])) state[field] -= shift;
+      }
       mood = 'idle';
       syncStateWithClock(state);
-      render('呜呜…三天没来看我，小鸡毛都饿瘦啦…');
-    });
+      render('模拟 ' + days + ' 天没投喂，现在重 ' + formatKg(state.weight) + ' kg。');
+    }
+    root.querySelector('#jm-sim-starve').addEventListener('click', () => advanceUnfed(3));
 
     root.querySelector('#jm-reset').addEventListener('click', () => {
       const keptName = state.name;
       sleepTestToggle = false;
-      state = { ...DEFAULT_STATE, name: keptName, lastVisit: Date.now() };
+      const now = Date.now();
+      state = { ...DEFAULT_STATE, name: keptName, lastVisit: now, lastFedAt: now, fullnessAt: now };
       mood = 'idle';
       saveState(state);
       render('已恢复默认健康体型，重新开始养小鸡毛吧！');
     });
 
+    function tickNutrition() {
+      const now = Date.now();
+      const due = (state.digestingJin > 0 && now >= state.digestEndTime)
+        || now - state.lastFedAt >= DAY_MS * (state.chargedDays + 1)
+        || (!state.digestingJin && now - state.fullnessAt >= FULLNESS_STEP);
+      if (!due) {
+        if (state.digestingJin > 0) updateDigestUI();
+        return;
+      }
+      const before = state.weight;
+      const done = syncStateWithClock(state, now);
+      if (isSleeping()) {
+        render();
+      } else if (done) {
+        setTempMood('happy', 2500);
+        triggerSquish();
+        spawnFloat('✨');
+        render('消化完成啦，现在重 ' + formatKg(state.weight) + ' kg～');
+      } else if (before > state.weight) {
+        render('肚子咕咕叫，瘦了 ' + formatKg(before - state.weight) + ' kg，给我吃点东西吧～');
+      } else {
+        render();
+      }
+    }
     setInterval(() => {
+      tickNutrition();
       const nowSleeping = isSleeping();
       if (nowSleeping !== lastSleepFlag) {
         lastSleepFlag = nowSleeping;
         render(nowSleeping ? '到晚上 11 点啦，小鸡毛晚安呼呼… 💤' : '早安！8 点起床啦，肚子有点饿~');
-        return;
-      }
-
-      if (state.digestingJin > 0) {
-        if (Date.now() >= state.digestEndTime) {
-          const done = syncStateWithClock(state);
-          if (done) {
-            setTempMood('happy', 2500);
-            triggerSquish();
-            spawnFloat('✨');
-            render(`消化完成！吸收 ${done.eatenJin.toFixed(1)} 斤美食，长胖了 ${done.actualGain.toFixed(2)}kg！`);
-          }
-        } else {
-          updateDigestUI();
-        }
       }
     }, 1000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) tickNutrition();
+    });
+    window.addEventListener('pageshow', tickNutrition);
 
-    if (initDigested) {
-      render(`你不在的时候我消化完 ${initDigested.eatenJin.toFixed(1)} 斤啦，体重 +${initDigested.actualGain.toFixed(2)}kg！`);
+
+    window.addEventListener('storage', (event) => {
+      if (event.key !== STORAGE_KEY || !event.newValue) return;
+      state = loadState();
+      if (!Number.isFinite(state.lastFedAt)) syncStateWithClock(state);
+      tickNutrition();
+      render();
+    });
+
+    if (initDigested && !isSleeping()) {
+      render('吃的东西都消化完啦，现在重 ' + formatKg(state.weight) + ' kg～');
     } else {
       render();
     }
