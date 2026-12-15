@@ -972,23 +972,45 @@
         bottom: calc(92px + var(--jm-bottom));
         z-index: 9999;
         font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+        font-size: 14px;
         line-height: 1.45;
+        text-align: left;
+        letter-spacing: normal;
+        -webkit-text-size-adjust: 100%;
         -webkit-user-select: none;
         user-select: none;
       }
       #jm-pet-root *, #jm-pet-root *::before, #jm-pet-root *::after { box-sizing: border-box; }
       #jm-pet-root button {
+        margin: 0;
+        min-width: 0;
+        box-shadow: none;
+        text-shadow: none;
+        text-indent: 0;
         font-family: inherit;
         line-height: inherit;
+        letter-spacing: inherit;
+        white-space: normal;
         -webkit-appearance: none;
         appearance: none;
         -webkit-tap-highlight-color: transparent;
         touch-action: manipulation;
       }
+      #jm-pet-root .jm-title-wrap, #jm-pet-root .jm-link-btn {
+        width: auto;
+        height: auto;
+        border-radius: 5px;
+      }
       #jm-pet-root .jm-badge, #jm-pet-root .jm-stage-dog {
         -webkit-touch-callout: none;
         touch-action: none;
       }
+      #jm-pet-root .jm-scrollable .jm-stage-dog { touch-action: pan-y pinch-zoom; }
+      #jm-pet-root button:focus-visible {
+        outline: 2px solid #aa5942;
+        outline-offset: 2px;
+      }
+      #jm-pet-root [hidden] { display: none !important; }
 
       /* 悬浮小鸡毛本体（支持拖动） */
       .jm-badge {
@@ -1005,10 +1027,7 @@
         justify-content: center;
         transition: transform 0.22s ease;
       }
-      .jm-badge:focus-visible {
-        outline: 2px solid #b16464;
-        outline-offset: 2px;
-      }
+      #jm-pet-root.jm-open.jm-covered .jm-badge { opacity: 0; pointer-events: none; }
       #jm-pet-root.jm-dragging .jm-badge {
         cursor: grabbing;
         transform: translateY(-7px) rotate(-5deg);
@@ -1036,8 +1055,7 @@
         pointer-events: none;
       }
       #jm-pet-root.jm-open .jm-badge-pill,
-      #jm-pet-root.jm-dragging .jm-badge-pill,
-      .jm-badge:focus-visible .jm-badge-pill { opacity: 1; }
+      #jm-pet-root.jm-dragging .jm-badge-pill { opacity: 1; }
       .jm-badge.jm-sleeping .jm-badge-pill {
         background: #838bb0;
       }
@@ -1056,34 +1074,106 @@
       }
       .jm-badge-dot.show { display: block; }
 
-      /* 智能定位玻璃互动面板 */
+      /* 独立入口立即展开，不需要等待小狗身上的双击判定。 */
+      #jm-pet-root .jm-entry {
+        position: absolute;
+        top: 100%;
+        left: 0;
+        width: 100%;
+        height: 42px;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        display: flex;
+        justify-content: center;
+        align-items: flex-start;
+        cursor: pointer;
+      }
+      .jm-entry span {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 12px;
+        font-weight: 600;
+        color: #894321;
+        padding: 4px 10px;
+        border-radius: 18px;
+        background: #fff9ef;
+        border: 1px solid #eec8ac;
+        box-shadow: 0 3px 9px #92502a22;
+      }
+      .jm-entry svg { width: 16px; height: 16px; }
+      .jm-entry:hover span, .jm-entry:focus-visible span { background: #ffead4; }
+      #jm-pet-root.jm-open .jm-entry,
+      #jm-pet-root.jm-dragging .jm-entry { visibility: hidden; }
+      .jm-shade {
+        position: fixed;
+        inset: 0;
+        background: rgba(51, 32, 23, .23);
+        opacity: 0;
+        pointer-events: none;
+        touch-action: none;
+        transition: opacity .2s ease;
+      }
+      #jm-pet-root.jm-open.jm-covered .jm-shade { opacity: 1; pointer-events: auto; }
+
       .jm-panel {
         position: fixed;
         z-index: 1;
-        width: 294px;
+        width: 312px;
         max-width: calc(100vw - 20px);
         max-height: calc(100vh - 20px);
         overflow-y: auto;
+        overflow-x: hidden;
         overscroll-behavior: contain;
         background: rgba(255, 252, 247, 0.97);
         border: 1.5px solid rgba(218, 165, 118, 0.38);
         border-radius: 22px;
-        padding: 16px;
+        padding: 14px;
         box-shadow: 0 16px 40px rgba(120, 82, 56, 0.18);
         backdrop-filter: blur(14px);
         color: #4a3728;
         opacity: 0;
         visibility: hidden;
-        transform: scale(0.95);
-        transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.22s;
+        transform: scale(.94);
+        transition: opacity .17s ease, transform .2s ease, visibility .2s;
         pointer-events: none;
       }
+      .jm-panel.jm-sheet {
+        width: 416px;
+        border-radius: 26px;
+        transform: translateY(calc(100% + var(--jm-bottom) + 12px));
+      }
+      .jm-panel.jm-sheet .jm-header {
+        touch-action: none;
+        cursor: grab;
+      }
+      .jm-panel.jm-sheet:not(.jm-compact) .jm-header { position: relative; }
+      .jm-sheet .jm-header::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 38px;
+        height: 4px;
+        border-radius: 4px;
+        background: #dfc9b5;
+      }
+      .jm-sheet:not(.jm-tight) .jm-header { padding-top: 7px; }
+      .jm-sheet:not(.jm-compact) .jm-stage { height: 180px; }
+      .jm-sheet:not(.jm-compact) .jm-btn { min-height: 46px; font-size: 14px; }
+      .jm-sheet .jm-close { background: #f9eee3; }
+      .jm-sheet .jm-title-wrap { max-width: 42%; }
       #jm-pet-root.jm-open:not(.jm-dragging) .jm-panel {
         opacity: 1;
         visibility: visible;
-        transform: scale(1);
+        transition: opacity .18s ease, transform .26s cubic-bezier(.2,.8,.28,1);
+        transform: translateY(var(--jm-pull, 0px));
         pointer-events: auto;
       }
+      #jm-pet-root .jm-panel.jm-pulling { transition: none !important; }
+      .jm-pulling .jm-header { cursor: grabbing; }
 
       .jm-header {
         display: flex;
@@ -1097,9 +1187,13 @@
         align-items: center;
         gap: 6px;
         min-width: 0;
-        margin-right: auto;
+        padding: 0;
+        min-height: 34px;
+        border: 0;
+        background: transparent;
+        cursor: pointer;
       }
-      .jm-name {
+      #jm-pet-root .jm-name {
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -1111,6 +1205,7 @@
       }
       .jm-status-tag {
         flex: none;
+        margin-left: auto;
         font-size: 11px;
         padding: 2px 8px;
         border-radius: 999px;
@@ -1119,8 +1214,8 @@
       }
       .jm-close {
         flex: none;
-        width: 34px;
-        height: 34px;
+        width: 38px;
+        height: 38px;
         border: 0;
         border-radius: 50%;
         background: transparent;
@@ -1135,7 +1230,7 @@
         touch-action: manipulation;
         -webkit-tap-highlight-color: transparent;
         position: relative;
-        height: 146px;
+        height: 162px;
         box-sizing: border-box;
         padding: 7px 6px 2px;
         border-radius: 16px;
@@ -1153,7 +1248,8 @@
         background: linear-gradient(180deg, #e7eaf6 0%, #dce1f2 100%);
       }
       .jm-stage-dog {
-        width: 116px;
+        width: 132px;
+        max-width: 100%;
         flex: 1 1 0;
         min-height: 0;
         transition: transform 0.2s ease;
@@ -1166,14 +1262,13 @@
         line-height: 1.4;
         background: rgba(255, 255, 255, 0.94);
         color: #6b4e38;
-        font-size: 11px;
+        font-size: 12px;
         padding: 3px 10px;
-        border-radius: 999px;
-        white-space: nowrap;
+        border-radius: 14px;
+        text-align: center;
+        overflow-wrap: anywhere;
         box-shadow: 0 2px 8px rgba(140, 95, 60, 0.1);
-        max-width: 93%;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        max-width: 100%;
       }
       .jm-float-fx {
         position: absolute;
@@ -1184,7 +1279,7 @@
 
       .jm-stats {
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
         gap: 8px;
         margin-bottom: 8px;
         font-size: 12px;
@@ -1195,8 +1290,8 @@
         padding: 6px 9px;
       }
       .jm-stat-label {
-        font-size: 10px;
-        color: #9c7e65;
+        font-size: 11px;
+        color: #815e46;
         margin-bottom: 2px;
       }
       .jm-stat-val {
@@ -1210,7 +1305,7 @@
         border-radius: 11px;
         padding: 7px 10px;
         margin-bottom: 10px;
-        font-size: 11px;
+        font-size: 12px;
         color: #7d5d45;
       }
       .jm-digest-box.active {
@@ -1220,10 +1315,12 @@
       }
       .jm-digest-row {
         display: flex;
+        flex-wrap: wrap;
         justify-content: space-between;
         align-items: center;
         gap: 6px;
       }
+      #jm-digest-timer { font-variant-numeric: tabular-nums; }
       .jm-digest-bar-bg {
         margin-top: 5px;
         height: 5px;
@@ -1244,8 +1341,8 @@
       .jm-bar-top {
         display: flex;
         justify-content: space-between;
-        font-size: 11px;
-        color: #8f7058;
+        font-size: 12px;
+        color: #77543b;
         margin-bottom: 4px;
       }
       .jm-bar-bg {
@@ -1263,7 +1360,7 @@
 
       .jm-actions {
         display: grid;
-        grid-template-columns: repeat(2, 1fr);
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 7px;
       }
       .jm-btn {
@@ -1272,18 +1369,19 @@
         color: #5b3f2c;
         border-radius: 11px;
         padding: 7px 6px;
-        font-size: 11.5px;
+        font-size: 13px;
+        min-height: 38px;
         font-weight: 600;
         cursor: pointer;
-        transition: all 0.18s ease;
+        transition: transform .18s ease, background-color .18s ease, border-color .18s ease;
         display: flex;
         align-items: center;
         justify-content: center;
         gap: 3px;
       }
-      .jm-btn.jm-dimmed { opacity: 0.55; }
+      .jm-btn.jm-dimmed { color: #896850; background: #fff9f2; }
       .jm-btn-primary {
-        background: linear-gradient(135deg, #e7a36f, #d47f64);
+        background: linear-gradient(135deg, #d87d4a, #bc5a43);
         color: #fff;
         border: none;
       }
@@ -1303,9 +1401,10 @@
 
       .jm-tip {
         margin-top: 8px;
-        font-size: 10px;
-        color: #b0927b;
+        font-size: 11px;
+        color: #896349;
         text-align: center;
+        text-wrap: balance;
       }
 
       .jm-footer-tools {
@@ -1321,14 +1420,15 @@
       .jm-link-btn {
         background: none;
         border: none;
-        color: #a6866e;
+        color: #805b42;
         cursor: pointer;
         padding: 0;
-        font-size: 10.5px;
+        min-height: 30px;
+        font-size: 12px;
       }
       .jm-link-btn:hover { color: #d47f64; text-decoration: underline; }
 
-      .jm-dog-svg { display: block; width: 100%; height: 100%; }
+      #jm-pet-root .jm-dog-svg { display: block; width: 100%; height: 100%; pointer-events: none; }
       .jm-heart {
         transform-box: fill-box;
         transform-origin: center bottom;
@@ -1372,28 +1472,66 @@
 
       @media (max-width: 600px) {
         #jm-pet-root { right: calc(16px + var(--jm-right)); bottom: calc(86px + var(--jm-bottom)); }
-        .jm-badge { width: 64px; height: 74px; }
-        .jm-panel { width: 296px; padding: 14px; }
+        .jm-badge { width: 68px; height: 78px; }
       }
       @media (max-width: 600px), (any-pointer: coarse) {
-        .jm-btn { min-height: 44px; font-size: 12px; }
-        .jm-close { width: 40px; height: 40px; }
-        .jm-link-btn { min-height: 36px; }
-        .jm-name { line-height: 2; }
-        .jm-tip { font-size: 11px; }
+        .jm-btn { min-height: 44px; }
+        .jm-close { width: 44px; height: 44px; }
+        .jm-title-wrap, .jm-link-btn { min-height: 38px; }
       }
-      @media (max-height: 520px) {
-        .jm-panel { padding: 12px; }
-        .jm-header {
-          position: sticky;
-          top: -12px;
-          z-index: 1;
-          background: #fffcf7;
-          padding: 6px 0;
-          margin-top: -12px;
-        }
-        .jm-stage { height: 128px; }
+      /* 按实际可用空间切换，横屏和浏览器缩放时也能同时看见小狗与投喂按钮。 */
+      .jm-panel.jm-compact { padding: 10px; }
+      .jm-compact .jm-header {
+        position: sticky;
+        top: -10px;
+        z-index: 1;
+        background: #fffcf7;
+        margin-bottom: 4px;
       }
+      .jm-compact .jm-stage { height: 140px; margin-bottom: 6px; }
+      .jm-compact .jm-stat-box { padding: 4px 7px; }
+      .jm-compact .jm-digest-box { padding: 5px 7px; }
+      .jm-compact .jm-bar-wrap, .jm-compact .jm-digest-box { margin-bottom: 7px; }
+      .jm-compact .jm-footer-tools { margin-top: 4px; padding-top: 4px; }
+      .jm-tight .jm-stage { height: 120px; }
+      .jm-tight .jm-stage, .jm-tight .jm-stats, .jm-tight .jm-digest-box,
+      .jm-tight .jm-bar-wrap { margin-bottom: 4px; }
+      .jm-tight .jm-stat-box { padding: 2px 7px; }
+      .jm-tight .jm-tip { margin-top: 3px; }
+      .jm-tight .jm-footer-tools { margin-top: 2px; padding-top: 0; }
+      .jm-panel.jm-wide {
+        display: grid;
+        width: 552px;
+        padding-block: 8px;
+        grid-template-columns: minmax(0, 1fr) minmax(238px, 52%);
+        grid-template-areas:
+          "header header"
+          "stage stats"
+          "stage digest"
+          "stage bar"
+          "stage actions"
+          "tip tools";
+        gap: 3px 12px;
+      }
+      .jm-wide .jm-header { grid-area: header; margin-bottom: 0; }
+      .jm-wide .jm-close { height: 40px; }
+      .jm-wide .jm-stage {
+        grid-area: stage;
+        height: auto;
+        min-height: 145px;
+        margin: 0;
+        padding: 10px 6px 4px;
+      }
+      .jm-wide .jm-stage-dog { width: 148px; }
+      .jm-wide .jm-stats { grid-area: stats; margin: 0; }
+      .jm-wide .jm-stat-box { padding: 2px 7px; }
+      .jm-wide .jm-digest-box { grid-area: digest; margin: 0; padding: 4px 7px; }
+      .jm-wide .jm-digest-bar-bg { margin-top: 3px; height: 4px; }
+      .jm-wide .jm-bar-wrap { grid-area: bar; margin: 0; }
+      .jm-wide .jm-bar-top { margin-bottom: 2px; }
+      .jm-wide .jm-actions { grid-area: actions; gap: 5px; }
+      .jm-wide .jm-tip { grid-area: tip; margin: 0; align-self: center; }
+      .jm-wide .jm-footer-tools { grid-area: tools; margin: 0; padding: 0; border: 0; }
       @media (prefers-reduced-motion: reduce) {
         #jm-pet-root *, #jm-pet-root *::before, #jm-pet-root *::after {
           animation: none !important;
@@ -1416,20 +1554,37 @@
 
     const root = document.createElement('div');
     root.id = 'jm-pet-root';
-    root.dataset.petVersion = '2026-12-14-snug';
+    root.dataset.petVersion = '2026-12-15-adaptive-panel';
     root.innerHTML = `
-      <div class="jm-panel" id="jm-panel">
+      <button type="button" class="jm-badge" id="jm-badge"
+              aria-controls="jm-panel" aria-expanded="false">
+        <span class="jm-badge-dot" id="jm-badge-dot" aria-hidden="true"></span>
+        <span class="jm-badge-svg-wrap" id="jm-badge-svg"></span>
+        <span class="jm-badge-pill" id="jm-badge-pill" aria-hidden="true"></span>
+      </button>
+
+      <button type="button" class="jm-entry" aria-controls="jm-panel" aria-label="打开喂养面板">
+        <span>
+          <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+            <path d="M4 9a3 3 0 0 1 3-4 3.4 3.4 0 0 1 6 0 3 3 0 0 1 3 4" fill="#f8bb70"/>
+            <path d="M2 9h16l-2.5 7h-11Z" fill="#f09c77"/>
+            <path d="M8 12.4h4" stroke="#fff5e7" stroke-linecap="round"/>
+          </svg>喂养
+        </span>
+      </button>
+      <div class="jm-shade" aria-hidden="true"></div>
+      <div class="jm-panel" id="jm-panel" role="region" aria-label="小狗喂养面板" aria-hidden="true" inert>
         <div class="jm-header">
-          <div class="jm-title-wrap">
-            <span class="jm-name" id="jm-name" title="点击修改小狗名字"></span>
-            <span style="font-size:11px;color:#b5947a;">✎</span>
-          </div>
+          <button type="button" class="jm-title-wrap" title="修改小狗名字">
+            <span class="jm-name" id="jm-name"></span>
+            <span aria-hidden="true" style="font-size:13px;color:#946a4f;">✎</span>
+          </button>
           <span class="jm-status-tag" id="jm-status-tag"></span>
           <button type="button" class="jm-close" aria-label="关闭喂养面板">×</button>
         </div>
 
         <div class="jm-stage" id="jm-stage">
-          <div class="jm-speech" id="jm-speech">汪！可以按住我到处溜达哦~</div>
+          <div class="jm-speech" id="jm-speech" role="status"></div>
           <div class="jm-stage-dog" id="jm-stage-dog"></div>
         </div>
 
@@ -1465,32 +1620,30 @@
         </div>
 
         <div class="jm-actions">
-          <button class="jm-btn jm-btn-primary" data-act="pet">双击摸摸头</button>
-          <button class="jm-btn" data-act="kibble">🥣 狗粮 0.2斤</button>
-          <button class="jm-btn" data-act="chicken">🍗 鸡胸 0.5斤</button>
-          <button class="jm-btn" data-act="bone">🦴 肉骨 1.0斤</button>
+          <button type="button" class="jm-btn jm-btn-primary" data-act="pet">摸摸头</button>
+          <button type="button" class="jm-btn" data-act="kibble">🥣 狗粮 0.2斤</button>
+          <button type="button" class="jm-btn" data-act="chicken">🍗 鸡胸 0.5斤</button>
+          <button type="button" class="jm-btn" data-act="bone">🦴 肉骨 1.0斤</button>
         </div>
 
-        <div class="jm-tip">双击摸摸头，轻划蹭蹭，长按悬浮小狗拖动</div>
+        <div class="jm-tip">双击摸头 · 轻划蹭蹭 · 长按悬浮小狗拖动</div>
 
         <div class="jm-footer-tools">
-          <button class="jm-link-btn" id="jm-toggle-sleep">🌙 预览睡觉</button>
-          <button class="jm-link-btn" id="jm-sim-starve" title="每满 24 小时没投喂减 0.2 kg，最低 4.5 kg">⏩ 3天未喂</button>
-          <button class="jm-link-btn" id="jm-reset">↺ 重置</button>
+          <button type="button" class="jm-link-btn" id="jm-toggle-sleep">🌙 预览睡觉</button>
+          <button type="button" class="jm-link-btn" id="jm-sim-starve" title="每满 24 小时没投喂减 0.2 kg，最低 4.5 kg">⏩ 3天未喂</button>
+          <button type="button" class="jm-link-btn" id="jm-reset">↺ 重置</button>
         </div>
       </div>
 
-      <button type="button" class="jm-badge" id="jm-badge"
-              aria-controls="jm-panel" aria-expanded="false">
-        <span class="jm-badge-dot" id="jm-badge-dot" aria-hidden="true"></span>
-        <span class="jm-badge-svg-wrap" id="jm-badge-svg"></span>
-        <span class="jm-badge-pill" id="jm-badge-pill" aria-hidden="true"></span>
-      </button>
     `;
     document.body.appendChild(root);
 
     const els = {
       panel: root.querySelector('#jm-panel'),
+      entry: root.querySelector('.jm-entry'),
+      header: root.querySelector('.jm-header'),
+      shade: root.querySelector('.jm-shade'),
+      close: root.querySelector('.jm-close'),
       name: root.querySelector('#jm-name'),
       statusTag: root.querySelector('#jm-status-tag'),
       speech: root.querySelector('#jm-speech'),
@@ -1572,6 +1725,7 @@
       if(releasing && (gap>1750 || hand.strength<.007)){
         hand=null;
         strokeAt=-Infinity;
+        setSpeech(restSpeech());
       }
     }
 
@@ -1587,7 +1741,7 @@
     }
     function strokeAtPoint(now,e,hit) {
       const point=contactPoint(e,hit);
-      const intentionalRub=mood==='refuse' && press?.phase==='rub';
+      const intentionalRub=press?.phase==='rub';
       if(!point || isDragging || isSleeping() || (mood!=='idle'&&!singleInProgress(now)&&!intentionalRub))return;
       clearTap();
       if(!hand && !singleInProgress(now)){
@@ -1686,10 +1840,14 @@
         }
       }else if(free) delay=left;
       if(refusing){action='refuse';age=(now-shakeAt)/1000;length=shakeMs/1000;}
-      root.dataset.petAction=sleeping?'sleep':isDragging?'held':action;
-      root.dataset.fullness=String(state.fullness);
-      root.dataset.petReaction=hand?rubReaction.name:stroking?reaction.name:'';
-      root.dataset.idleDeadline=String(idleAt);
+      // 动画帧之间通常只有 SVG 在变，避免反复触发宿主网页的 DOM 监听器。
+      const data=root.dataset;
+      const currentAction=sleeping?'sleep':isDragging?'held':action;
+      const currentReaction=hand?rubReaction.name:stroking?reaction.name:'';
+      if(data.petAction!==currentAction)data.petAction=currentAction;
+      if(data.petReaction!==currentReaction)data.petReaction=currentReaction;
+      if(data.fullness!==String(state.fullness))data.fullness=String(state.fullness);
+      if(data.idleDeadline!==String(idleAt))data.idleDeadline=String(idleAt);
       views.forEach((v,i)=>{
         if(i&&!open)return;
         const held=!i&&isDragging;
@@ -1754,7 +1912,7 @@
         const x=(e.clientX-box.left-box.width/2)/scale;
         const y=(e.clientY-box.top-box.height/2)/scale;
         // Give the cursor time to settle before treating a pass as petting.
-        if(pendingTap || (!hand && (Math.abs(x)>22 || y < -12 || y>32))){
+        if(pendingTap || singleInProgress(now) || (!hand && (Math.abs(x)>22 || y < -12 || y>32))){
           anchor=null;
           touchPet();
           return;
@@ -1791,41 +1949,116 @@
         bottom:y+(vv?.height || window.innerHeight)-inset('bottom')
       };
     }
-    function positionBadge(x,y,bounds){
-      const width=els.badge.offsetWidth,height=els.badge.offsetHeight;
+    // 记录拖动后在可移动范围内的比例，旋转屏幕或收起软键盘后仍靠近原来的角落。
+    let badgeAnchor=null;
+    function positionBadge(bounds,point){
+      const dx=Math.max(0,bounds.right-bounds.left-els.badge.offsetWidth);
+      const dy=Math.max(0,bounds.bottom-bounds.top-els.badge.offsetHeight-els.entry.offsetHeight);
+      if(point){
+        badgeAnchor={
+          x:clampTo((point.x-bounds.left)/Math.max(1,dx),0,1),
+          y:clampTo((point.y-bounds.top)/Math.max(1,dy),0,1)
+        };
+      }
+      let x,y;
+      if(!badgeAnchor){
+        // 先恢复 CSS 的默认停靠位置，再处理缩放或键盘造成的临时遮挡。
+        root.style.left=root.style.top=root.style.right=root.style.bottom='';
+        const rect=root.getBoundingClientRect();
+        x=clampTo(rect.left,bounds.left,bounds.left+dx);
+        y=clampTo(rect.top,bounds.top,bounds.top+dy);
+        if(x===rect.left && y===rect.top)return;
+      }else{
+        x=bounds.left+dx*badgeAnchor.x;
+        y=bounds.top+dy*badgeAnchor.y;
+      }
       root.style.right=root.style.bottom='auto';
-      root.style.left=clampTo(x,bounds.left,bounds.right-width)+'px';
-      root.style.top=clampTo(y,bounds.top,bounds.bottom-height-12)+'px';
+      root.style.left=x+'px';
+      root.style.top=y+'px';
+    }
+    let pull=null,returnFocus=null;
+    function finishPull(cancel=false){
+      if(!pull)return;
+      const {id,distance}=pull;
+      pull=null;
+      if(els.header.hasPointerCapture?.(id))els.header.releasePointerCapture(id);
+      els.panel.classList.remove('jm-pulling');
+      els.panel.style.removeProperty('--jm-pull');
+      if(!cancel && distance>=Math.min(84,els.panel.offsetHeight*.18))setPanelOpen(false);
     }
     function positionPanel(bounds=viewportBounds()){
       const {panel}=els, rect=root.getBoundingClientRect();
       const {left,top,right,bottom}=bounds;
-      panel.style.maxWidth=Math.floor(right-left)+'px';
-      panel.style.maxHeight=Math.floor(bottom-top)+'px';
+      const width=Math.max(0,Math.floor(right-left)),height=Math.max(0,Math.floor(bottom-top));
+      const wide=height<560 && width>=420;
+      const sheet=!wide && width<560;
+      if(!sheet)finishPull(true);
+      // 隐藏时先应用正确的起始位置，首次打开也能从底边滑入。
+      const opening=!root.classList.contains('jm-open');
+      if(opening)panel.style.transition='none';
+      panel.classList.toggle('jm-sheet',sheet);
+      panel.classList.toggle('jm-compact',height<(sheet?620:600) || width<300);
+      panel.classList.toggle('jm-wide',wide);
+      panel.classList.toggle('jm-tight',!wide && height<525);
+      panel.style.maxWidth=width+'px';
+      panel.style.maxHeight=height+'px';
       // offsetWidth/Height ignore the opening animation's scale.
       const w=panel.offsetWidth,h=panel.offsetHeight,gap=12;
+      panel.classList.toggle('jm-scrollable',panel.scrollHeight>panel.clientHeight);
       const roomLeft=rect.left-left-gap, roomRight=right-rect.right-gap;
-      let x,y;
-      if(right-left>580 && Math.max(roomLeft,roomRight)>=w){
+      let x=(left+right-w)/2,y=(top+bottom-h)/2;
+      let placement='center';
+      if(sheet){
+        placement='bottom';
+        y=bottom-h;
+      }else if(!wide && Math.max(roomLeft,roomRight)>=w){
+        placement=roomLeft>=roomRight?'left':'right';
         x=roomLeft>=roomRight ? rect.left-gap-w : rect.right+gap;
         y=rect.top-top>bottom-rect.bottom ? rect.bottom-h+6 : rect.top-6;
-      }else{
-        x=(left+right-w)/2;
-        if(rect.top-top>=h+gap)y=rect.top-h-gap;
-        else if(bottom-rect.bottom>=h+gap+12)y=rect.bottom+gap+12;
-        else y=(top+bottom-h)/2;
+      }else if(!wide && (rect.top-top>=h+gap || bottom-rect.bottom>=h+gap+12)){
+        placement=rect.top-top>=h+gap?'above':'below';
+        x=rect.left+(rect.width-w)/2;
+        y=placement==='above'?rect.top-h-gap:rect.bottom+gap+12;
       }
-      panel.style.left=clampTo(x,left,right-w)+'px';
-      panel.style.top=clampTo(y,top,bottom-h)+'px';
+      x=clampTo(x,left,right-w);
+      y=clampTo(y,top,bottom-h);
+      panel.style.left=x+'px';
+      panel.style.top=y+'px';
+      const covered=sheet || placement==='center';
+      panel.dataset.placement=placement;
+      panel.style.transformOrigin=covered?'center':
+        clampTo(rect.left+rect.width/2-x,0,w)+'px '+clampTo(rect.top+rect.height/2-y,0,h)+'px';
+      panel.setAttribute('role',covered?'dialog':'region');
+      if(covered)panel.setAttribute('aria-modal','true');
+      else panel.removeAttribute('aria-modal');
+      if(opening)panel.style.transition='';
+      root.classList.toggle('jm-covered',covered);
+      els.badge.tabIndex=covered?-1:0;
+      if(!opening && covered && document.activeElement===els.badge)els.close.focus({preventScroll:true});
     }
     function setPanelOpen(open) {
+      const wasOpen=root.classList.contains('jm-open');
+      if(open===wasOpen)return;
       if(open){
+        returnFocus=document.activeElement===els.entry?els.entry:els.badge;
+        updateDigestUI();
         positionPanel();
-        if(!root.classList.contains('jm-open'))els.panel.scrollTop=0;
+        els.panel.scrollTop=0;
+      }else{
+        finishPull(true);
+        els.badge.tabIndex=0;
+        views[1].resetHover();
       }
       root.classList.toggle('jm-open',open);
       els.badge.setAttribute('aria-expanded',String(open));
-      if(!open)views[1].resetHover();
+      if(!open && (els.panel.contains(document.activeElement) || document.activeElement===document.body)){
+        returnFocus?.focus({preventScroll:true});
+      }
+      els.panel.setAttribute('aria-hidden',String(!open));
+      els.panel.inert=!open;
+      if(open && (root.classList.contains('jm-covered') || returnFocus===els.entry)){
+        els.close.focus({preventScroll:true});
+      }
       refreshPet();
     }
     let layoutFrame=0;
@@ -1834,27 +2067,57 @@
       layoutFrame=requestAnimationFrame(()=>{
         layoutFrame=0;
         const bounds=viewportBounds();
-        const rect=root.getBoundingClientRect();
-        if(root.style.left || rect.left<bounds.left || rect.top<bounds.top ||
-           rect.right>bounds.right || rect.bottom>bounds.bottom){
-          positionBadge(rect.left,rect.top,bounds);
-        }
+        positionBadge(bounds);
         if(press?.phase==='drag')press.bounds=bounds;
         if(root.classList.contains('jm-open'))positionPanel(bounds);
       });
     }
     window.addEventListener('resize',queueLayout);
+    window.addEventListener('pageshow',queueLayout);
     window.visualViewport?.addEventListener('resize',queueLayout);
     window.visualViewport?.addEventListener('scroll',queueLayout);
+    queueLayout();
     if(window.ResizeObserver){
       new ResizeObserver(()=>{
         if(root.classList.contains('jm-open'))queueLayout();
       }).observe(els.panel);
     }
-    root.querySelector('.jm-close').addEventListener('click',()=>{
+    els.entry.addEventListener('click',()=>{
       clearTap();
-      setPanelOpen(false);
-      els.badge.focus({preventScroll:true});
+      setPanelOpen(true);
+    });
+    for(const target of [els.close,els.shade]){
+      target.addEventListener('click',()=>{
+        clearTap();
+        setPanelOpen(false);
+      });
+    }
+    els.shade.addEventListener('wheel',e=>e.preventDefault(),{passive:false});
+    // 只有底部面板的标题区接收下拉，不抢小狗的轻划和内容区的纵向滚动。
+    els.header.addEventListener('pointerdown',e=>{
+      if(!els.panel.classList.contains('jm-sheet') || !e.isPrimary || e.button!==0 ||
+         e.target.closest('button') || press || pull)return;
+      try{els.header.setPointerCapture(e.pointerId);}catch{return;}
+      pull={id:e.pointerId,y:e.clientY,distance:0};
+      els.panel.classList.add('jm-pulling');
+    });
+    els.header.addEventListener('pointermove',e=>{
+      if(pull?.id!==e.pointerId)return;
+      pull.distance=Math.max(0,e.clientY-pull.y);
+      els.panel.style.setProperty('--jm-pull',pull.distance+'px');
+    });
+    for(const type of ['pointerup','pointercancel','lostpointercapture']){
+      els.header.addEventListener(type,e=>{
+        if(pull?.id===e.pointerId)finishPull(type!=='pointerup');
+      });
+    }
+    els.panel.addEventListener('keydown',e=>{
+      if(e.key!=='Tab' || !root.classList.contains('jm-covered'))return;
+      const first=root.querySelector('.jm-title-wrap'),last=root.querySelector('#jm-reset');
+      if(e.shiftKey?e.target===first:e.target===last){
+        e.preventDefault();
+        (e.shiftKey?last:first).focus();
+      }
     });
 
     function spawnFloat(emoji) {
@@ -1868,7 +2131,15 @@
     }
 
     function setSpeech(text) {
-      els.speech.textContent = text;
+      if(els.speech.textContent!==text)els.speech.textContent=text;
+    }
+
+    function restSpeech() {
+      if(isSleeping())return '呼噜呼噜…早上 8 点见 💤';
+      if(isFull(state))return '肚子饱饱的，摸摸我吧～';
+      if(state.digestingJin>0)return `正在消化 ${state.digestingJin.toFixed(1)} 斤美食～`;
+      if(getBodyStatus(state).isHungry)return '肚子咕咕叫，给我吃点东西吧～';
+      return '汪！双击我，摸摸头吧～';
     }
 
     function triggerSquish() {
@@ -1902,7 +2173,8 @@
 
 
       els.name.textContent = state.name;
-      els.badge.setAttribute('aria-label', `${state.name}，单击或按向下键打开喂养面板，双击或按回车摸摸头，轻划蹭蹭，长按拖动`);
+      els.badge.setAttribute('aria-label', `${state.name}，单击或按空格打开喂养面板，双击或按回车摸摸头，轻划蹭蹭，长按拖动`);
+      els.name.parentElement.setAttribute('aria-label',`修改小狗名字，当前叫${state.name}`);
       els.statusTag.textContent = status.label;
       els.statusTag.style.background = status.color;
 
@@ -1939,14 +2211,8 @@
 
       if (customSpeech) {
         setSpeech(customSpeech);
-      } else if (sleeping) {
-        setSpeech('呼噜呼噜…23点啦，早8点起床陪你们玩 💤');
-      } else if (isFull(state) && mood === 'idle') {
-        setSpeech('肚子饱饱的，摸摸我吧～');
-      } else if (state.digestingJin > 0 && mood === 'idle') {
-        setSpeech(`正在消化 ${state.digestingJin.toFixed(1)} 斤美食，4小时后长肉~`);
-      } else if (status.isHungry && mood === 'idle') {
-        setSpeech('肚子咕咕叫，给我吃点东西吧～');
+      } else if (sleeping || (mood==='idle' && !hand)) {
+        setSpeech(restSpeech());
       }
     }
 
@@ -2039,7 +2305,7 @@
 
     // Decide once per contact. A stroke cannot turn into a drag, and a
     // long press cannot produce a tap when the pointer is released.
-    const pairMs=410, holdMs=290;
+    const pairMs=410, holdMs=360;
     function clearTap(){
       if(pendingTap)clearTimeout(pendingTap.timer);
       pendingTap=null;
@@ -2051,6 +2317,14 @@
       explicitStroke=true;
       handlePet(point && Math.abs(point.x)>.22 ? point : null);
     }
+    function singleTap(el){
+      clearTap();
+      if(el===els.badge)setPanelOpen(!root.classList.contains('jm-open'));
+      // 整个互动区都响应轻点，避免必须点中正在晃动的头部。
+      if(isFull(state) && !isSleeping() && !isDragging){
+        refuseMeal('我已经吃得饱饱啦～');
+      }else if(el!==els.badge)refreshPet();
+    }
     function tapPet(contact,e){
       const {el,type,second}=contact;
       if(second){
@@ -2060,15 +2334,7 @@
       // The first tap gives immediate feedback. Open only if no second
       // press has started when the double-tap window expires.
       pendingTap={el,type,time:performance.now(),x:e.clientX,y:e.clientY};
-      pendingTap.timer=setTimeout(()=>{
-        clearTap();
-        if(el===els.badge)setPanelOpen(!root.classList.contains('jm-open'));
-        // Only a confirmed single tap on the dog gives the full-belly response.
-        // Double taps, swipes and long presses keep their usual actions.
-        if(contact.hit && isFull(state) && !isSleeping() && !isDragging){
-          refuseMeal('我已经吃得饱饱啦～');
-        }else if(el!==els.badge)refreshPet();
-      },pairMs);
+      pendingTap.timer=setTimeout(()=>singleTap(el),pairMs);
       refreshPet();
     }
     function liftBadge(contact){
@@ -2079,7 +2345,7 @@
       strokeAt=-Infinity;
       root.classList.add('jm-dragging');
       setPanelOpen(false);
-      positionBadge(contact.left,contact.top,contact.bounds);
+      positionBadge(contact.bounds,{x:contact.left,y:contact.top});
       render();
     }
     function startContact(e){
@@ -2108,15 +2374,17 @@
       const dx=e.clientX-contact.x,dy=e.clientY-contact.y;
       if(contact.phase==='pending'){
         // Allow for finger jitter during a long press and precision mouse input.
-        const threshold=contact.hit ? (contact.type==='touch'?8:5) : 14;
+        const threshold=contact.hit ? (contact.type==='touch'?10:6) : 14;
         if(Math.hypot(dx,dy)<threshold)return;
         clearTimeout(contact.timer);
-        contact.phase=contact.hit && !isSleeping() ? 'rub' : 'cancel';
+        const scrolling=contact.el===els.stage && contact.type==='touch' &&
+          els.panel.classList.contains('jm-scrollable') && Math.abs(dy)>Math.abs(dx);
+        contact.phase=contact.hit && !scrolling && !isSleeping() ? 'rub' : 'cancel';
       }
       if(contact.phase==='rub'){
         strokeAtPoint(performance.now(),e,contact.hit);
       }else if(contact.phase==='drag'){
-        positionBadge(contact.left+dx,contact.top+dy,contact.bounds);
+        positionBadge(contact.bounds,{x:contact.left+dx,y:contact.top+dy});
       }
     }
     function moveContact(e){
@@ -2149,23 +2417,29 @@
     }
     function cancelInput(){
       clearTap();
+      finishPull(true);
       for(const view of views)view.resetHover();
       finishContact();
       refreshPet();
     }
-    for(const el of [els.badge,els.stage,petButton]){
+    for(const el of [els.badge,els.stage]){
       el.addEventListener('pointerdown',startContact);
       el.addEventListener('lostpointercapture',e=>{
         if(press?.el===el && e.target===el)finishContact(e);
       });
-      // Native click/dblclick also follow pointerup. Only non-pointer
-      // activation (keyboard and assistive technology) needs handling here.
+      // 已通过 pointerup 处理过的点击不能再触发一次。
       el.addEventListener('click',e=>{
         e.stopPropagation();
-        if(e.detail===0 && !e.pointerType && !press){
+        if(press || (window.PointerEvent && (e.detail || e.pointerType)))return;
+        if(e.detail){
+          // 仅提供 click 的内嵌浏览器也可以单击和双击。
+          const second=pendingTap?.el===el;
           clearTap();
-          confirmPet(el,null);
-        }
+          tapPet({el,type:'click',second},e);
+        }else if(el===els.badge){
+          singleTap(el);
+          if(root.classList.contains('jm-open'))petButton.focus();
+        }else confirmPet(el,null);
       });
       el.addEventListener('dblclick',e=>{e.preventDefault();e.stopPropagation();});
     }
@@ -2185,11 +2459,16 @@
       }
     },true);
     els.badge.addEventListener('keydown',e=>{
-      if(e.key==='ArrowDown' && !press){
+      if(press)return;
+      if(e.key==='Enter'){
+        e.preventDefault();
+        clearTap();
+        if(!e.repeat)confirmPet(els.badge,null);
+      }else if(e.key==='ArrowDown'){
         e.preventDefault();
         clearTap();
         setPanelOpen(true);
-        petButton.focus({preventScroll:true});
+        petButton.focus();
       }
     });
     document.addEventListener('click',e=>{
@@ -2199,14 +2478,23 @@
       }
     });
     document.addEventListener('keydown',e=>{
-      if(e.key==='Escape'){
+      if(e.key==='Escape' && (press || pendingTap || root.classList.contains('jm-open'))){
         cancelInput();
-        if(root.contains(document.activeElement))els.badge.focus({preventScroll:true});
         setPanelOpen(false);
       }
     });
 
-    root.querySelectorAll('.jm-btn:not([data-act=pet])').forEach((btn) => {
+    // 小狗本身继续区分单双击，独立按钮点一次即可，快速双点只记一次。
+    let lastButtonTap=-Infinity;
+    petButton.addEventListener('click',e=>{
+      const now=performance.now();
+      if(e.detail && now-lastButtonTap<pairMs)return;
+      lastButtonTap=now;
+      clearTap();
+      confirmPet(petButton,null);
+    });
+
+    els.feedBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
         const act = btn.dataset.act;
         if (act === 'kibble') handleFeed(0.2, '🥣', '0.2斤狗粮');
@@ -2215,19 +2503,26 @@
       });
     });
 
-    els.name.addEventListener('click', () => {
+    root.querySelector('.jm-title-wrap').addEventListener('click', () => {
       const newName = prompt('给你们的小鸡毛取个名字吧：', state.name);
       if (newName && newName.trim()) {
-        state.name = newName.trim().slice(0, 10);
+        state.name = Array.from(newName.trim()).slice(0, 10).join('');
         saveState(state);
         render(`汪！以后我就叫${state.name}啦~`);
       }
     });
 
-    els.toggleSleepBtn.addEventListener('click', () => {
+    function resetPose(){
+      clearTimeout(moodTimer);
+      hand=null;
       strokeAt=-Infinity;
+      mood='idle';
+      lastSleepFlag=isSleeping();
+    }
+
+    els.toggleSleepBtn.addEventListener('click', () => {
       sleepTestToggle = !sleepTestToggle;
-      mood = 'idle';
+      resetPose();
       render(isSleeping() ? '已切到夜间睡眠预览（23:00-08:00自动生效）💤' : '已切回清醒状态，汪！');
     });
 
@@ -2237,7 +2532,7 @@
       for (const field of ['lastFedAt', 'fullnessAt']) {
         if (Number.isFinite(state[field])) state[field] -= shift;
       }
-      mood = 'idle';
+      resetPose();
       syncStateWithClock(state);
       render('模拟 ' + days + ' 天没投喂，现在重 ' + formatKg(state.weight) + ' kg。');
     }
@@ -2248,7 +2543,7 @@
       sleepTestToggle = false;
       const now = Date.now();
       state = { ...DEFAULT_STATE, name: keptName, lastVisit: now, lastFedAt: now, fullnessAt: now };
-      mood = 'idle';
+      resetPose();
       saveState(state);
       render('已恢复默认健康体型，重新开始养小鸡毛吧！');
     });
@@ -2259,7 +2554,7 @@
         || now - state.lastFedAt >= DAY_MS * (state.chargedDays + 1)
         || (!state.digestingJin && now - state.fullnessAt >= FULLNESS_STEP);
       if (!due) {
-        if (state.digestingJin > 0) updateDigestUI();
+        if (state.digestingJin > 0 && root.classList.contains('jm-open')) updateDigestUI();
         return;
       }
       const before = state.weight;
@@ -2277,18 +2572,18 @@
         render();
       }
     }
-    setInterval(() => {
+    function updateClock() {
+      if(document.hidden)return;
       tickNutrition();
       const nowSleeping = isSleeping();
       if (nowSleeping !== lastSleepFlag) {
         lastSleepFlag = nowSleeping;
         render(nowSleeping ? '到晚上 11 点啦，小鸡毛晚安呼呼… 💤' : '早安！8 点起床啦，肚子有点饿~');
       }
-    }, 1000);
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) tickNutrition();
-    });
-    window.addEventListener('pageshow', tickNutrition);
+    }
+    setInterval(updateClock, 1000);
+    document.addEventListener('visibilitychange', updateClock);
+    window.addEventListener('pageshow', updateClock);
 
 
     window.addEventListener('storage', (event) => {
