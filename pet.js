@@ -830,7 +830,8 @@
         mode=action;age=seconds;now=seconds;blinkAge=(seconds+.85)%3.2;
         const t=unit(seconds/length);
         no=mode==='refuse' ? refusal : 0;
-        turn=no*(gentle ? .22 : Math.sin(2*Math.PI*seconds/.445));
+        // Keep one small, slow head shake for a deliberate tap in reduced motion.
+        turn=no*(gentle ? .55*Math.sin(2*Math.PI*seconds/length) : Math.sin(2*Math.PI*seconds/.445));
         puff=roundness*(1+(gentle?0:.055*no*Math.cos(2*Math.PI*seconds/.445)));
         if(previousWeight!==weight) {
           previousWeight=weight;amount=bodyAmount(weight);
@@ -962,12 +963,31 @@
     style.id = 'jm-pet-styles';
     style.textContent = `
       #jm-pet-root {
+        --jm-top: env(safe-area-inset-top, 0px);
+        --jm-bottom: env(safe-area-inset-bottom, 0px);
+        --jm-left: env(safe-area-inset-left, 0px);
+        --jm-right: env(safe-area-inset-right, 0px);
         position: fixed;
-        right: 24px;
-        bottom: 92px;
+        right: calc(24px + var(--jm-right));
+        bottom: calc(92px + var(--jm-bottom));
         z-index: 9999;
         font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+        line-height: 1.45;
+        -webkit-user-select: none;
         user-select: none;
+      }
+      #jm-pet-root *, #jm-pet-root *::before, #jm-pet-root *::after { box-sizing: border-box; }
+      #jm-pet-root button {
+        font-family: inherit;
+        line-height: inherit;
+        -webkit-appearance: none;
+        appearance: none;
+        -webkit-tap-highlight-color: transparent;
+        touch-action: manipulation;
+      }
+      #jm-pet-root .jm-badge, #jm-pet-root .jm-stage-dog {
+        -webkit-touch-callout: none;
+        touch-action: none;
       }
 
       /* 悬浮小鸡毛本体（支持拖动） */
@@ -979,7 +999,6 @@
         border: 0;
         border-radius: 12px;
         background: transparent;
-        touch-action: none;
         cursor: grab;
         display: flex;
         align-items: center;
@@ -1039,8 +1058,13 @@
 
       /* 智能定位玻璃互动面板 */
       .jm-panel {
-        position: absolute;
+        position: fixed;
+        z-index: 1;
         width: 294px;
+        max-width: calc(100vw - 20px);
+        max-height: calc(100vh - 20px);
+        overflow-y: auto;
+        overscroll-behavior: contain;
         background: rgba(255, 252, 247, 0.97);
         border: 1.5px solid rgba(218, 165, 118, 0.38);
         border-radius: 22px;
@@ -1054,12 +1078,6 @@
         transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.22s;
         pointer-events: none;
       }
-      /* 面板自动避让方向 */
-      .jm-panel.pos-left { right: 86px; left: auto; }
-      .jm-panel.pos-right { left: 86px; right: auto; }
-      .jm-panel.pos-up { bottom: -6px; top: auto; }
-      .jm-panel.pos-down { top: -6px; bottom: auto; }
-
       #jm-pet-root.jm-open:not(.jm-dragging) .jm-panel {
         opacity: 1;
         visibility: visible;
@@ -1071,14 +1089,20 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        margin-bottom: 8px;
+        gap: 6px;
+        margin: -6px -6px 6px 0;
       }
       .jm-title-wrap {
         display: flex;
         align-items: center;
         gap: 6px;
+        min-width: 0;
+        margin-right: auto;
       }
       .jm-name {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
         font-size: 15px;
         font-weight: 700;
         color: #4a3525;
@@ -1086,15 +1110,30 @@
         border-bottom: 1px dashed rgba(175, 125, 85, 0.5);
       }
       .jm-status-tag {
+        flex: none;
         font-size: 11px;
         padding: 2px 8px;
         border-radius: 999px;
         color: #fff;
         font-weight: 600;
       }
+      .jm-close {
+        flex: none;
+        width: 34px;
+        height: 34px;
+        border: 0;
+        border-radius: 50%;
+        background: transparent;
+        font-size: 21px;
+        color: #936a52;
+        padding: 0;
+        cursor: pointer;
+      }
+      .jm-close:active { background: #f8eadd; }
 
-      .jm-stage, #jm-pet-root [data-act="pet"] {touch-action:manipulation}
       .jm-stage {
+        touch-action: manipulation;
+        -webkit-tap-highlight-color: transparent;
         position: relative;
         height: 146px;
         box-sizing: border-box;
@@ -1114,7 +1153,6 @@
         background: linear-gradient(180deg, #e7eaf6 0%, #dce1f2 100%);
       }
       .jm-stage-dog {
-        touch-action:none;
         width: 116px;
         flex: 1 1 0;
         min-height: 0;
@@ -1243,22 +1281,25 @@
         justify-content: center;
         gap: 3px;
       }
-      .jm-btn:hover {
-        background: #fff4e8;
-        border-color: #d68b67;
-        transform: translateY(-1px);
-      }
-      .jm-btn:active { transform: scale(0.96); }
       .jm-btn.jm-dimmed { opacity: 0.55; }
       .jm-btn-primary {
         background: linear-gradient(135deg, #e7a36f, #d47f64);
         color: #fff;
         border: none;
       }
-      .jm-btn-primary:hover {
-        background: linear-gradient(135deg, #dc935d, #c67056);
-        color: #fff;
+      @media (hover: hover) {
+        .jm-btn:hover {
+          background: #fff4e8;
+          border-color: #d68b67;
+          transform: translateY(-1px);
+        }
+        .jm-btn-primary:hover {
+          background: linear-gradient(135deg, #dc935d, #c67056);
+          color: #fff;
+        }
+        .jm-close:hover { background: #f8eadd; }
       }
+      .jm-btn:active { transform: scale(0.96); }
 
       .jm-tip {
         margin-top: 8px;
@@ -1330,22 +1371,28 @@
       }
 
       @media (max-width: 600px) {
-        #jm-pet-root { right: 16px; bottom: 86px; }
+        #jm-pet-root { right: calc(16px + var(--jm-right)); bottom: calc(86px + var(--jm-bottom)); }
         .jm-badge { width: 64px; height: 74px; }
-        .jm-panel {
-          position: fixed;
-          left: 50% !important;
-          right: auto !important;
-          top: auto !important;
-          bottom: 90px !important;
-          width: min(296px, calc(100vw - 28px));
-          max-height: calc(100dvh - 100px);
-          overflow-y: auto;
-          transform: translateX(-50%) scale(0.95);
+        .jm-panel { width: 296px; padding: 14px; }
+      }
+      @media (max-width: 600px), (any-pointer: coarse) {
+        .jm-btn { min-height: 44px; font-size: 12px; }
+        .jm-close { width: 40px; height: 40px; }
+        .jm-link-btn { min-height: 36px; }
+        .jm-name { line-height: 2; }
+        .jm-tip { font-size: 11px; }
+      }
+      @media (max-height: 520px) {
+        .jm-panel { padding: 12px; }
+        .jm-header {
+          position: sticky;
+          top: -12px;
+          z-index: 1;
+          background: #fffcf7;
+          padding: 6px 0;
+          margin-top: -12px;
         }
-        #jm-pet-root.jm-open:not(.jm-dragging) .jm-panel {
-          transform: translateX(-50%) scale(1);
-        }
+        .jm-stage { height: 128px; }
       }
       @media (prefers-reduced-motion: reduce) {
         #jm-pet-root *, #jm-pet-root *::before, #jm-pet-root *::after {
@@ -1371,16 +1418,17 @@
     root.id = 'jm-pet-root';
     root.dataset.petVersion = '2026-12-14-snug';
     root.innerHTML = `
-      <div class="jm-panel pos-left pos-up" id="jm-panel">
+      <div class="jm-panel" id="jm-panel">
         <div class="jm-header">
           <div class="jm-title-wrap">
             <span class="jm-name" id="jm-name" title="点击修改小狗名字"></span>
             <span style="font-size:11px;color:#b5947a;">✎</span>
           </div>
           <span class="jm-status-tag" id="jm-status-tag"></span>
+          <button type="button" class="jm-close" aria-label="关闭喂养面板">×</button>
         </div>
 
-        <div class="jm-stage" id="jm-stage" title="双击摸摸头">
+        <div class="jm-stage" id="jm-stage">
           <div class="jm-speech" id="jm-speech">汪！可以按住我到处溜达哦~</div>
           <div class="jm-stage-dog" id="jm-stage-dog"></div>
         </div>
@@ -1423,7 +1471,7 @@
           <button class="jm-btn" data-act="bone">🦴 肉骨 1.0斤</button>
         </div>
 
-        <div class="jm-tip">双击摸摸头，轻划脸颊蹭蹭，长按拎起来</div>
+        <div class="jm-tip">双击摸摸头，轻划蹭蹭，长按悬浮小狗拖动</div>
 
         <div class="jm-footer-tools">
           <button class="jm-link-btn" id="jm-toggle-sleep">🌙 预览睡觉</button>
@@ -1432,7 +1480,7 @@
         </div>
       </div>
 
-      <button type="button" class="jm-badge" id="jm-badge" title="双击摸摸，单击喂养，长按拖动"
+      <button type="button" class="jm-badge" id="jm-badge"
               aria-controls="jm-panel" aria-expanded="false">
         <span class="jm-badge-dot" id="jm-badge-dot" aria-hidden="true"></span>
         <span class="jm-badge-svg-wrap" id="jm-badge-svg"></span>
@@ -1464,6 +1512,8 @@
     };
 
     const views = [{host:els.badgeSvg,hit:els.badge},{host:els.stageDog,hit:els.stageDog}];
+    const petButton=root.querySelector('[data-act="pet"]');
+    let press=null, pendingTap=null;
     const reduced=window.matchMedia('(prefers-reduced-motion: reduce)');
     let explicitStroke=false;
     const moves=[
@@ -1515,9 +1565,11 @@
       hand.energy=follow(hand.energy,speed,145);
       hand.wag+=dt*(.0068+.0066*hand.energy);
       hand.rest=follow(hand.rest,gap>150?1:0,145);
-      const releasing=gap>870;
+      // A still finger in the middle of a stroke is a pause, not a release.
+      const restingOnDog=press?.phase==='rub';
+      const releasing=!restingOnDog && gap>870;
       hand.strength=follow(hand.strength,releasing?0:1,releasing?155:95);
-      if(gap>1750 || (releasing && hand.strength<.007)){
+      if(releasing && (gap>1750 || hand.strength<.007)){
         hand=null;
         strokeAt=-Infinity;
       }
@@ -1535,11 +1587,12 @@
     }
     function strokeAtPoint(now,e,hit) {
       const point=contactPoint(e,hit);
-      if(!point || isDragging || isSleeping() || (mood!=='idle'&&!singleInProgress(now)))return;
+      const intentionalRub=mood==='refuse' && press?.phase==='rub';
+      if(!point || isDragging || isSleeping() || (mood!=='idle'&&!singleInProgress(now)&&!intentionalRub))return;
       clearTap();
       if(!hand && !singleInProgress(now)){
         explicitStroke=true;
-        tapAt=-Infinity;
+        tapAt=now;
         state.petCount+=1;
         state.lastVisit=Date.now();
         saveState(state);
@@ -1570,6 +1623,7 @@
     }
     // This visual state is independent of saved body weight and digestion.
     let fullnessView=bellyLevel(state), startView=fullnessView, goalView=fullnessView, fillAt=-Infinity;
+    const shakeMs=1290;
     let shakeAt=-Infinity, shakeEnd=-Infinity, riseAt=-Infinity, shakeFrom=0;
     function shakeStrength(now) {
       return blend(shakeFrom,1,ease((now-riseAt)/128))*ease((shakeEnd-now)/260);
@@ -1590,11 +1644,11 @@
       if(!ongoing)shakeAt=now;
       riseAt=now;
       els.stageDog.classList.remove('jm-squish');
-      shakeEnd=now+1290;
+      shakeEnd=now+shakeMs;
       hand=null;
       strokeAt=-Infinity;
       idleAt=now+60000;
-      setTempMood('refuse',1290);
+      setTempMood('refuse',shakeMs);
       render(message);
     }
     function touchPet(){idleAt=performance.now()+60000;if(!frameId)refreshPet();}
@@ -1609,7 +1663,7 @@
       const resizing=sampleWeight(now,reduced.matches);
       const filling=sampleBelly(now,reduced.matches);
       const refusing=!sleeping && !isDragging && mood==='refuse';
-      const refusal=refusing ? (lightweight?1:shakeStrength(now)) : 0;
+      const refusal=refusing ? shakeStrength(now) : 0;
       if(hand){
         if(isDragging || sleeping || mood!=='idle' || !Number.isFinite(strokeAt))hand=null;
         else updateRub(now);
@@ -1617,7 +1671,7 @@
       const since=now-strokeAt;
       const stroking=!!hand || (singleInProgress(now)&&!isDragging&&!sleeping);
       if(!stroking)explicitStroke=false;
-      const free=!hand&&!sleeping&&!isDragging&&!pointerDown&&mood==='idle';
+      const free=!hand&&!sleeping&&!isDragging&&!press&&mood==='idle';
       let action='quiet',age=0,length=1,delay=Infinity;
       if(stroking){
         action='pet';length=reaction.ms/1000;age=since/1000;
@@ -1631,7 +1685,7 @@
           delay=40;
         }
       }else if(free) delay=left;
-      if(refusing){action='refuse';age=(now-shakeAt)/1000;length=1.29;}
+      if(refusing){action='refuse';age=(now-shakeAt)/1000;length=shakeMs/1000;}
       root.dataset.petAction=sleeping?'sleep':isDragging?'held':action;
       root.dataset.fullness=String(state.fullness);
       root.dataset.petReaction=hand?rubReaction.name:stroking?reaction.name:'';
@@ -1639,9 +1693,10 @@
       views.forEach((v,i)=>{
         if(i&&!open)return;
         const held=!i&&isDragging;
-        const heart=!held&&(!!pendingTap || (left>0||pointerDown)&&(v.hovered||v.focused||(!i&&pointerDown)));
+        const greeting=press?.phase==='pending' || !!pendingTap;
+        const heart=greeting || press?.phase==='rub' || (left>0 && (v.hovered||v.focused));
         const pose = held ? 'held' : sleeping ? 'sleep' : stroking ? 'pet' : mood==='idle' ? action : mood;
-        const target = heart && !stroking && !refusing ? 1 : 0;
+        const target = heart && !held && (!stroking || hand) && !refusing ? 1 : 0;
         // Interpolate from the current pose even when the pointer reverses mid-greeting.
         if (!v.draw) {
           v.draw=createPetPainter(v.host);
@@ -1657,14 +1712,14 @@
         const cycling=!lightweight&&(pose==='held'||pose==='eating'||pose==='happy');
         if (cycling) delay=Math.min(delay,50);
         const key=[pose,stroking?strokeId:0,displayKg,fullnessView,hungry,v.greeting].join('/');
-        if (stroking||key!==v.key||cycling||(!lightweight&&action!=='quiet')) {
+        if (refusing||stroking||key!==v.key||cycling||(!lightweight&&action!=='quiet')) {
           const seconds=cycling ? now/1000 : age;
           v.draw(pose,seconds,length,displayKg,hungry,v.greeting,
             held ? 0 : v.greeting,hand?rubReaction:reaction,strokeId,lightweight&&!explicitStroke,hand,(now-tapAt)/1000,fullnessView,refusal);
         }
         v.key=key;
       });
-      if(resizing || filling || (refusing && !lightweight) || stroking || (!lightweight && delay===25) || (!lightweight && free && left<=0 && action!=='quiet')){
+      if(resizing || filling || refusing || stroking || (!lightweight && delay===25) || (!lightweight && free && left<=0 && action!=='quiet')){
         // A throttled frame callback can otherwise outlast the entire gesture.
         // The callback that fires first cancels its twin at the start of refreshPet.
         if(typeof requestAnimationFrame==='function')frameId=requestAnimationFrame(refreshPet);
@@ -1672,73 +1727,135 @@
       }
       if(Number.isFinite(delay))wakeTimer=setTimeout(refreshPet,Math.max(1,Math.ceil(delay)));
     }
+    // Only a mouse or hovering pen can greet without contact. All pressed
+    // gestures use the same recognizer below, including on hybrid laptops.
     for(const v of views){
-      let anchor=null,lastMove=0,entered=-Infinity;
-      const reset=()=>{anchor=null;lastMove=0;};
+      let anchor=null,entered=0;
+      v.resetHover=()=>{anchor=null;v.hovered=false;};
       v.hit.addEventListener('pointerenter',e=>{
-        reset();
-        if(e.pointerType!=='touch'){entered=performance.now();v.hovered=true;touchPet();}
+        if(e.pointerType==='touch'||e.buttons||press)return;
+        entered=performance.now();
+        anchor=null;
+        v.hovered=true;
+        touchPet();
       });
       v.hit.addEventListener('pointerleave',e=>{
-        reset();
-        if(e.pointerType!=='touch'){v.hovered=false;touchPet();}
+        if(e.pointerType==='touch'||!v.hovered)return;
+        v.resetHover();
+        touchPet();
       });
-      v.hit.addEventListener('pointercancel',reset);
       v.hit.addEventListener('pointermove',e=>{
-        const onScreen=e.pointerType==='touch';
-        if((onScreen && v.hit===els.badge) || isDragging || pointerDown || isSleeping())return;
+        if(e.pointerType==='touch'||e.buttons||press||isSleeping())return;
         const now=performance.now();
-        if(!onScreen)v.hovered=true;
-        // Crossing the transparent margin should still show the hover heart.
+        if(!v.hovered){entered=now;v.hovered=true;}
         const box=v.hit.getBoundingClientRect();
         const scale=Math.min(box.width/64,box.height/82);
+        if(!scale)return;
         const x=(e.clientX-box.left-box.width/2)/scale;
         const y=(e.clientY-box.top-box.height/2)/scale;
-        if(!hand && (Math.abs(x)>22 || y < -10 || y>32)){
-          reset();touchPet();return;
-        }
-        if(pendingTap && nearTap(pendingTap,v.hit,e)) {reset();return;}
-        // Crossing the face on the way to a click is not a separate stroke.
-        if(!anchor || now-lastMove>520 || (!hand && !onScreen && now-entered<135))anchor={x,y};
-        lastMove=now;
-        if(hand || Math.hypot(x-anchor.x,y-anchor.y)>5.5){
-          strokeAtPoint(now,e,v.hit);
-        }else{
+        // Give the cursor time to settle before treating a pass as petting.
+        if(pendingTap || (!hand && (Math.abs(x)>22 || y < -12 || y>32))){
+          anchor=null;
           touchPet();
+          return;
         }
+        if(!anchor || now-anchor.time>520 || (!hand && now-entered<135))anchor={x,y};
+        anchor.time=now;
+        if(hand || Math.hypot(x-anchor.x,y-anchor.y)>5.5)strokeAtPoint(now,e,v.hit);
+        else touchPet();
       });
     }
-    els.badge.addEventListener('focus',()=>{views[0].focused=els.badge.matches(':focus-visible');touchPet();});
+    els.badge.addEventListener('focus',()=>{
+      views[0].focused=!press && (!window.CSS?.supports?.('selector(:focus-visible)') || els.badge.matches(':focus-visible'));
+      touchPet();
+    });
     els.badge.addEventListener('blur',()=>{views[0].focused=false;touchPet();});
-    root.addEventListener('pointerdown',touchPet,true);root.addEventListener('click',touchPet,true);
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) {
-        clearTap();onDragEnd();
-        for (const view of views) view.hovered = false;
-      }
+    root.addEventListener('click',touchPet,true);
+    document.addEventListener('visibilitychange',()=>{
+      if(document.hidden)cancelInput();
       refreshPet();
     });
     window.addEventListener('pageshow',refreshPet);
     reduced.addEventListener?.('change',refreshPet);
-    // 根据当前拖动位置智能翻转面板展开方向，避免超出屏幕
-    function updatePanelDirection() {
-      if (window.innerWidth <= 600) return;
-      const rect = els.badge.getBoundingClientRect();
-      const centerX = rect.left + rect.width / 2;
-      const centerY = rect.top + rect.height / 2;
 
-      els.panel.classList.remove('pos-left', 'pos-right', 'pos-up', 'pos-down');
-      els.panel.classList.add(centerX > window.innerWidth / 2 ? 'pos-left' : 'pos-right');
-      els.panel.classList.add(centerY > 380 ? 'pos-up' : 'pos-down');
+    // Both the fixed badge and the panel use CSS pixels in the visible viewport.
+    const clampTo=(x,min,max)=>Math.max(min,Math.min(max,x));
+    function viewportBounds(){
+      const vv=window.visualViewport;
+      const x=vv?.offsetLeft || 0,y=vv?.offsetTop || 0;
+      const style=getComputedStyle(root);
+      const inset=side=>8+(parseFloat(style.getPropertyValue('--jm-'+side))||0);
+      return {
+        left:x+inset('left'),top:y+inset('top'),
+        right:x+(vv?.width || document.documentElement.clientWidth)-inset('right'),
+        bottom:y+(vv?.height || window.innerHeight)-inset('bottom')
+      };
     }
-
+    function positionBadge(x,y,bounds){
+      const width=els.badge.offsetWidth,height=els.badge.offsetHeight;
+      root.style.right=root.style.bottom='auto';
+      root.style.left=clampTo(x,bounds.left,bounds.right-width)+'px';
+      root.style.top=clampTo(y,bounds.top,bounds.bottom-height-12)+'px';
+    }
+    function positionPanel(bounds=viewportBounds()){
+      const {panel}=els, rect=root.getBoundingClientRect();
+      const {left,top,right,bottom}=bounds;
+      panel.style.maxWidth=Math.floor(right-left)+'px';
+      panel.style.maxHeight=Math.floor(bottom-top)+'px';
+      // offsetWidth/Height ignore the opening animation's scale.
+      const w=panel.offsetWidth,h=panel.offsetHeight,gap=12;
+      const roomLeft=rect.left-left-gap, roomRight=right-rect.right-gap;
+      let x,y;
+      if(right-left>580 && Math.max(roomLeft,roomRight)>=w){
+        x=roomLeft>=roomRight ? rect.left-gap-w : rect.right+gap;
+        y=rect.top-top>bottom-rect.bottom ? rect.bottom-h+6 : rect.top-6;
+      }else{
+        x=(left+right-w)/2;
+        if(rect.top-top>=h+gap)y=rect.top-h-gap;
+        else if(bottom-rect.bottom>=h+gap+12)y=rect.bottom+gap+12;
+        else y=(top+bottom-h)/2;
+      }
+      panel.style.left=clampTo(x,left,right-w)+'px';
+      panel.style.top=clampTo(y,top,bottom-h)+'px';
+    }
     function setPanelOpen(open) {
-      if (open) updatePanelDirection();
-      root.classList.toggle('jm-open', open);
-      els.badge.setAttribute('aria-expanded', String(open));
-      if(!open) views[1].hovered=false;
+      if(open){
+        positionPanel();
+        if(!root.classList.contains('jm-open'))els.panel.scrollTop=0;
+      }
+      root.classList.toggle('jm-open',open);
+      els.badge.setAttribute('aria-expanded',String(open));
+      if(!open)views[1].resetHover();
       refreshPet();
     }
+    let layoutFrame=0;
+    function queueLayout(){
+      if(layoutFrame)return;
+      layoutFrame=requestAnimationFrame(()=>{
+        layoutFrame=0;
+        const bounds=viewportBounds();
+        const rect=root.getBoundingClientRect();
+        if(root.style.left || rect.left<bounds.left || rect.top<bounds.top ||
+           rect.right>bounds.right || rect.bottom>bounds.bottom){
+          positionBadge(rect.left,rect.top,bounds);
+        }
+        if(press?.phase==='drag')press.bounds=bounds;
+        if(root.classList.contains('jm-open'))positionPanel(bounds);
+      });
+    }
+    window.addEventListener('resize',queueLayout);
+    window.visualViewport?.addEventListener('resize',queueLayout);
+    window.visualViewport?.addEventListener('scroll',queueLayout);
+    if(window.ResizeObserver){
+      new ResizeObserver(()=>{
+        if(root.classList.contains('jm-open'))queueLayout();
+      }).observe(els.panel);
+    }
+    root.querySelector('.jm-close').addEventListener('click',()=>{
+      clearTap();
+      setPanelOpen(false);
+      els.badge.focus({preventScroll:true});
+    });
 
     function spawnFloat(emoji) {
       const fx = document.createElement('span');
@@ -1785,7 +1902,7 @@
 
 
       els.name.textContent = state.name;
-      els.badge.setAttribute('aria-label', `双击摸摸${state.name}，单击或按下方向键打开喂养面板`);
+      els.badge.setAttribute('aria-label', `${state.name}，单击或按向下键打开喂养面板，双击或按回车摸摸头，轻划蹭蹭，长按拖动`);
       els.statusTag.textContent = status.label;
       els.statusTag.style.background = status.color;
 
@@ -1920,208 +2037,171 @@
       }
     }
 
-    // ========= 全屏拖动逻辑（不存 localStorage，刷新自动回初始位置） =========
-    let pointerDown = false;
-    let hasMoved = false;
-    let startX = 0;
-    let startY = 0;
-    let startLeft = 0;
-    let startTop = 0;
-
-    let grabTimer, fingerStroking=false;
-    function liftBadge() {
-      if(!pointerDown || hasMoved || fingerStroking) return;
-      clearTap();hasMoved=true;isDragging=true;strokeAt=-Infinity;
-      root.classList.add('jm-dragging');
-      setPanelOpen(false);
-      root.style.left=startLeft+'px';root.style.top=startTop+'px';
-      root.style.right='auto';root.style.bottom='auto';render();
-    }
-    function getClientXY(e) {
-      if (e.touches && e.touches.length > 0) {
-        return { x: e.touches[0].clientX, y: e.touches[0].clientY };
-      }
-      return { x: e.clientX, y: e.clientY };
-    }
-
-    function onDragStart(e) {
-      if (e.type === 'mousedown' && e.button !== 0) return;
-      if(e.touches?.length>1){clearTap();onDragEnd();return;}
-      const pt = getClientXY(e);
-      const rect = root.getBoundingClientRect();
-      pointerDown = true;
-      fingerStroking=false;
-      hasMoved = false;
-      startX = pt.x;
-      startY = pt.y;
-      startLeft = rect.left;
-      startTop = rect.top;
-      clearTimeout(grabTimer);grabTimer=setTimeout(liftBadge,290);touchPet();
-    }
-
-    function onDragMove(e) {
-      if (!pointerDown) return;
-      const pt = getClientXY(e);
-      const dx = pt.x - startX;
-      const dy = pt.y - startY;
-
-      const moved=Math.hypot(dx,dy)>(e.type==='touchmove'?8:5);
-      // A swipe pets the dog. Holding the badge first still picks it up.
-      if(e.type==='touchmove' && !isDragging && (fingerStroking || moved) && !isSleeping()){
-        clearTimeout(grabTimer);
-        fingerStroking=true;
-        hasMoved=true;
-        if(e.cancelable)e.preventDefault();
-        strokeAtPoint(performance.now(),e.touches[0],els.badge);
-        return;
-      }
-      if(!hasMoved && moved)liftBadge();
-
-      if (hasMoved) {
-        if (e.cancelable) e.preventDefault();
-        const badgeW = els.badge.offsetWidth;
-        const badgeH = els.badge.offsetHeight;
-        const margin = 8;
-        const nextLeft = Math.min(window.innerWidth - badgeW - margin, Math.max(margin, startLeft + dx));
-        const nextTop = Math.min(window.innerHeight - badgeH - margin - 10, Math.max(margin, startTop + dy));
-        root.style.left = `${nextLeft}px`;
-        root.style.top = `${nextTop}px`;
-      }
-    }
-
-    function onDragEnd(e) {
-      if (!pointerDown) return;
-      clearTimeout(grabTimer);
-      pointerDown = false;
-      if(e?.type==='touchcancel')clearTap();
-      if(e?.type==='touchend' && e.changedTouches?.length && e.cancelable){
-        // Avoid the delayed compatibility mouse events on mobile WebKit.
-        e.preventDefault();
-        if(!hasMoved && !fingerStroking && !isDragging)tapPet(els.badge,e.changedTouches[0]);
-      }
-      if(fingerStroking){
-        fingerStroking=false;
-        // The next pointer down clears hasMoved. Ignore the tap synthesized after a swipe.
-        touchPet();
-        return;
-      }
-      touchPet();
-      if (isDragging) {
-        isDragging = false;
-        root.classList.remove('jm-dragging');
-        updatePanelDirection();
-        render('落地啦！换个新角落继续陪你们~');
-        // 防止刚松手立即触发 click
-        setTimeout(() => { hasMoved = false; }, 60);
-      }
-    }
-
-    window.addEventListener('blur',onDragEnd);
-    els.badge.addEventListener('mousedown', onDragStart);
-    window.addEventListener('mousemove', onDragMove);
-    window.addEventListener('mouseup', onDragEnd);
-
-    els.badge.addEventListener('touchstart', onDragStart, { passive: true });
-    window.addEventListener('touchmove', onDragMove, { passive: false });
-    window.addEventListener('touchend', onDragEnd,{passive:false});
-    window.addEventListener('touchcancel', onDragEnd);
-
-    // 窗口缩放时保证被拖走的小狗不会跑出可视区域
-    window.addEventListener('resize', () => {
-      if (root.style.left) {
-        const rect = root.getBoundingClientRect();
-        const maxLeft = Math.max(8, window.innerWidth - els.badge.offsetWidth - 8);
-        const maxTop = Math.max(8, window.innerHeight - els.badge.offsetHeight - 18);
-        root.style.left = `${Math.min(maxLeft, Math.max(8, rect.left))}px`;
-        root.style.top = `${Math.min(maxTop, Math.max(8, rect.top))}px`;
-      }
-      updatePanelDirection();
-    });
-
-    // One recognizer for mouse clicks and finger taps. Do not let a browser's
-    // click, click, dblclick sequence play two reactions or open the panel.
-    const pairMs=410;
-    let pendingTap=null, lastPair=null;
-    function clearTap() {
+    // Decide once per contact. A stroke cannot turn into a drag, and a
+    // long press cannot produce a tap when the pointer is released.
+    const pairMs=410, holdMs=290;
+    function clearTap(){
       if(pendingTap)clearTimeout(pendingTap.timer);
       pendingTap=null;
     }
-    function nearTap(first,el,e) {
-      return first && first.el===el && Math.hypot(e.clientX-first.x,e.clientY-first.y)<24;
-    }
-    function confirmPet(el,e) {
-      clearTap();
-      const now=performance.now();
-      lastPair={el,time:now};
+    function confirmPet(el,e){
       const hit=el===els.badge?els.badge:el===els.stage?els.stageDog:null;
-      const point=hit && e?contactPoint(e,hit):null;
+      const point=hit && e ? contactPoint(e,hit) : null;
       if(el===els.badge && root.classList.contains('jm-open'))setPanelOpen(false);
-      // This gesture explicitly requests a full animation for just this stroke.
       explicitStroke=true;
       handlePet(point && Math.abs(point.x)>.22 ? point : null);
     }
-    function tapPet(el,e) {
-      const now=performance.now();
-      if(nearTap(pendingTap,el,e) && (now-pendingTap.time<=pairMs || pendingTap.secondDown)){
+    function tapPet(contact,e){
+      const {el,type,second}=contact;
+      if(second){
         confirmPet(el,e);
         return;
       }
-      clearTap();
-      pendingTap={el,time:now,x:e.clientX,y:e.clientY};
+      // The first tap gives immediate feedback. Open only if no second
+      // press has started when the double-tap window expires.
+      pendingTap={el,type,time:performance.now(),x:e.clientX,y:e.clientY};
       pendingTap.timer=setTimeout(()=>{
         clearTap();
-        if(el===els.badge && !isDragging){
-          setPanelOpen(!root.classList.contains('jm-open'));
-        }
-        refreshPet();
+        if(el===els.badge)setPanelOpen(!root.classList.contains('jm-open'));
+        // Only a confirmed single tap on the dog gives the full-belly response.
+        // Double taps, swipes and long presses keep their usual actions.
+        if(contact.hit && isFull(state) && !isSleeping() && !isDragging){
+          refuseMeal('我已经吃得饱饱啦～');
+        }else if(el!==els.badge)refreshPet();
       },pairMs);
       refreshPet();
     }
-    function bindPet(el) {
-      el.addEventListener('pointerdown',e=>{
-        if(nearTap(pendingTap,el,e) && performance.now()-pendingTap.time<=pairMs){
-          pendingTap.secondDown=true;
-          clearTimeout(pendingTap.timer);
-          pendingTap.timer=setTimeout(clearTap,460);
-        }
+    function liftBadge(contact){
+      if(press!==contact || contact.phase!=='pending')return;
+      contact.phase='drag';
+      contact.bounds=viewportBounds();
+      isDragging=true;
+      strokeAt=-Infinity;
+      root.classList.add('jm-dragging');
+      setPanelOpen(false);
+      positionBadge(contact.left,contact.top,contact.bounds);
+      render();
+    }
+    function startContact(e){
+      if(e.button!==0 || !e.isPrimary || press)return;
+      const el=e.currentTarget,type=e.pointerType;
+      const x=e.clientX,y=e.clientY;
+      const second=pendingTap?.el===el && pendingTap.type===type &&
+        performance.now()-pendingTap.time<=pairMs &&
+        Math.hypot(x-pendingTap.x,y-pendingTap.y)<24;
+      clearTap();
+      const hit=el===els.badge ? el : els.stageDog.contains(e.target) ? els.stageDog : null;
+      const contact=press={el,hit,type,x,y,second,id:e.pointerId,phase:'pending'};
+      if(type==='touch')for(const v of views)v.resetHover();
+      if(el===els.badge){
+        const rect=root.getBoundingClientRect();
+        contact.left=rect.left;
+        contact.top=rect.top;
+        contact.timer=setTimeout(()=>liftBadge(contact),holdMs);
+      }
+      // Keep following the hand outside the small SVG. Window listeners also
+      // finish the gesture in embedded browsers where capture is unavailable.
+      try{el.setPointerCapture(e.pointerId);}catch{}
+      touchPet();
+    }
+    function trackContact(contact,e){
+      const dx=e.clientX-contact.x,dy=e.clientY-contact.y;
+      if(contact.phase==='pending'){
+        // Allow for finger jitter during a long press and precision mouse input.
+        const threshold=contact.hit ? (contact.type==='touch'?8:5) : 14;
+        if(Math.hypot(dx,dy)<threshold)return;
+        clearTimeout(contact.timer);
+        contact.phase=contact.hit && !isSleeping() ? 'rub' : 'cancel';
+      }
+      if(contact.phase==='rub'){
+        strokeAtPoint(performance.now(),e,contact.hit);
+      }else if(contact.phase==='drag'){
+        positionBadge(contact.left+dx,contact.top+dy,contact.bounds);
+      }
+    }
+    function moveContact(e){
+      if(!press || press.id!==e.pointerId)return;
+      if(press.type==='mouse' && !(e.buttons&1))finishContact();
+      else trackContact(press,e);
+    }
+    function finishContact(e){
+      const contact=press;
+      if(!contact || (e && e.pointerId!==contact.id))return;
+      clearTimeout(contact.timer);
+      // A quick swipe can reach pointerup between two sampled moves.
+      if(contact.phase==='pending' && e?.type==='pointerup')trackContact(contact,e);
+      press=null;
+      if(e?.type!=='pointerup')for(const view of views)view.resetHover();
+      if(contact.phase==='drag'){
+        isDragging=false;
+        root.classList.remove('jm-dragging');
+        render('落地啦！换个新角落继续陪你们~');
+      }else if(contact.phase==='rub' && hand){
+        hand.last=performance.now();
+      }else if(contact.phase==='pending' && e?.type==='pointerup'){
+        tapPet(contact,e);
+      }
+      // On blur there may be no matching pointerup or automatic release.
+      if(!e && contact.el.hasPointerCapture?.(contact.id)){
+        contact.el.releasePointerCapture(contact.id);
+      }
+      touchPet();
+    }
+    function cancelInput(){
+      clearTap();
+      for(const view of views)view.resetHover();
+      finishContact();
+      refreshPet();
+    }
+    for(const el of [els.badge,els.stage,petButton]){
+      el.addEventListener('pointerdown',startContact);
+      el.addEventListener('lostpointercapture',e=>{
+        if(press?.el===el && e.target===el)finishContact(e);
       });
-      el.addEventListener('pointercancel',clearTap);
+      // Native click/dblclick also follow pointerup. Only non-pointer
+      // activation (keyboard and assistive technology) needs handling here.
       el.addEventListener('click',e=>{
         e.stopPropagation();
-        if(el===els.badge && hasMoved && e.detail)return;
-        if(e.detail===0 && !e.pointerType){confirmPet(el,null);return;}
-        tapPet(el,e);
+        if(e.detail===0 && !e.pointerType && !press){
+          clearTap();
+          confirmPet(el,null);
+        }
       });
-      el.addEventListener('dblclick',e=>{
-        e.preventDefault();
-        e.stopPropagation();
-        if(el===els.badge && hasMoved)return;
-        if(lastPair?.el===el && performance.now()-lastPair.time<160)return;
-        confirmPet(el,e);
-      });
+      el.addEventListener('dblclick',e=>{e.preventDefault();e.stopPropagation();});
     }
-    bindPet(els.badge);
-    bindPet(els.stage);
-    bindPet(root.querySelector('[data-act="pet"]'));
+    for(const hit of [els.badge,els.stageDog]){
+      hit.addEventListener('contextmenu',e=>e.preventDefault());
+    }
+    window.addEventListener('pointermove',moveContact,{capture:true,passive:true});
+    window.addEventListener('pointerup',finishContact,true);
+    window.addEventListener('pointercancel',finishContact,true);
+    window.addEventListener('blur',cancelInput);
+    window.addEventListener('pagehide',cancelInput);
+    document.addEventListener('pointerdown',e=>{
+      if(press && e.pointerId!==press.id)cancelInput();
+      if(pendingTap && (!pendingTap.el.contains(e.target) || !e.isPrimary || e.button!==0)){
+        clearTap();
+        refreshPet();
+      }
+    },true);
     els.badge.addEventListener('keydown',e=>{
-      if(e.key==='ArrowDown'){
+      if(e.key==='ArrowDown' && !press){
         e.preventDefault();
         clearTap();
         setPanelOpen(true);
-        root.querySelector('[data-act="pet"]').focus();
+        petButton.focus({preventScroll:true});
       }
     });
-    document.addEventListener('pointerdown',e=>{
-      if(pendingTap && !pendingTap.el.contains(e.target))clearTap();
-    },true);
-    window.addEventListener('blur',clearTap);
     document.addEventListener('click',e=>{
-      if(!root.contains(e.target)){clearTap();setPanelOpen(false);}
+      if(!root.contains(e.target) && root.classList.contains('jm-open')){
+        clearTap();
+        setPanelOpen(false);
+      }
     });
     document.addEventListener('keydown',e=>{
-      if(e.key==='Escape') {
-        clearTap();
-        if(root.contains(document.activeElement))els.badge.focus();
+      if(e.key==='Escape'){
+        cancelInput();
+        if(root.contains(document.activeElement))els.badge.focus({preventScroll:true});
         setPanelOpen(false);
       }
     });
