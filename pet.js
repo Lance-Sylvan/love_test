@@ -1074,38 +1074,6 @@
       }
       .jm-badge-dot.show { display: block; }
 
-      /* 独立入口立即展开，不需要等待小狗身上的双击判定。 */
-      #jm-pet-root .jm-entry {
-        position: absolute;
-        top: 100%;
-        left: 0;
-        width: 100%;
-        height: 42px;
-        padding: 0;
-        border: 0;
-        background: transparent;
-        display: flex;
-        justify-content: center;
-        align-items: flex-start;
-        cursor: pointer;
-      }
-      .jm-entry span {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        font-size: 12px;
-        font-weight: 600;
-        color: #894321;
-        padding: 4px 10px;
-        border-radius: 18px;
-        background: #fff9ef;
-        border: 1px solid #eec8ac;
-        box-shadow: 0 3px 9px #92502a22;
-      }
-      .jm-entry svg { width: 16px; height: 16px; }
-      .jm-entry:hover span, .jm-entry:focus-visible span { background: #ffead4; }
-      #jm-pet-root.jm-open .jm-entry,
-      #jm-pet-root.jm-dragging .jm-entry { visibility: hidden; }
       .jm-shade {
         position: fixed;
         inset: 0;
@@ -1554,7 +1522,7 @@
 
     const root = document.createElement('div');
     root.id = 'jm-pet-root';
-    root.dataset.petVersion = '2026-12-15-adaptive-panel';
+    root.dataset.petVersion = '2026-12-16-hover-panel';
     root.innerHTML = `
       <button type="button" class="jm-badge" id="jm-badge"
               aria-controls="jm-panel" aria-expanded="false">
@@ -1563,15 +1531,6 @@
         <span class="jm-badge-pill" id="jm-badge-pill" aria-hidden="true"></span>
       </button>
 
-      <button type="button" class="jm-entry" aria-controls="jm-panel" aria-label="打开喂养面板">
-        <span>
-          <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
-            <path d="M4 9a3 3 0 0 1 3-4 3.4 3.4 0 0 1 6 0 3 3 0 0 1 3 4" fill="#f8bb70"/>
-            <path d="M2 9h16l-2.5 7h-11Z" fill="#f09c77"/>
-            <path d="M8 12.4h4" stroke="#fff5e7" stroke-linecap="round"/>
-          </svg>喂养
-        </span>
-      </button>
       <div class="jm-shade" aria-hidden="true"></div>
       <div class="jm-panel" id="jm-panel" role="region" aria-label="小狗喂养面板" aria-hidden="true" inert>
         <div class="jm-header">
@@ -1640,7 +1599,6 @@
 
     const els = {
       panel: root.querySelector('#jm-panel'),
-      entry: root.querySelector('.jm-entry'),
       header: root.querySelector('.jm-header'),
       shade: root.querySelector('.jm-shade'),
       close: root.querySelector('.jm-close'),
@@ -1743,6 +1701,7 @@
       const point=contactPoint(e,hit);
       const intentionalRub=press?.phase==='rub';
       if(!point || isDragging || isSleeping() || (mood!=='idle'&&!singleInProgress(now)&&!intentionalRub))return;
+      clearHoverTimer();
       clearTap();
       if(!hand && !singleInProgress(now)){
         explicitStroke=true;
@@ -1912,7 +1871,9 @@
         const x=(e.clientX-box.left-box.width/2)/scale;
         const y=(e.clientY-box.top-box.height/2)/scale;
         // Give the cursor time to settle before treating a pass as petting.
-        if(pendingTap || singleInProgress(now) || (!hand && (Math.abs(x)>22 || y < -12 || y>32))){
+        // 走向面板时掠过小狗，不计为一次摸头。
+        if((v.hit===els.badge && root.classList.contains('jm-open')) ||
+           pendingTap || singleInProgress(now) || (!hand && (Math.abs(x)>22 || y < -12 || y>32))){
           anchor=null;
           touchPet();
           return;
@@ -1953,7 +1914,7 @@
     let badgeAnchor=null;
     function positionBadge(bounds,point){
       const dx=Math.max(0,bounds.right-bounds.left-els.badge.offsetWidth);
-      const dy=Math.max(0,bounds.bottom-bounds.top-els.badge.offsetHeight-els.entry.offsetHeight);
+      const dy=Math.max(0,bounds.bottom-bounds.top-els.badge.offsetHeight-12);
       if(point){
         badgeAnchor={
           x:clampTo((point.x-bounds.left)/Math.max(1,dx),0,1),
@@ -1976,7 +1937,7 @@
       root.style.left=x+'px';
       root.style.top=y+'px';
     }
-    let pull=null,returnFocus=null;
+    let pull=null;
     function finishPull(cancel=false){
       if(!pull)return;
       const {id,distance}=pull;
@@ -2036,11 +1997,19 @@
       els.badge.tabIndex=covered?-1:0;
       if(!opening && covered && document.activeElement===els.badge)els.close.focus({preventScroll:true});
     }
-    function setPanelOpen(open) {
+    // 悬停只是临时预览，单击小狗可以把已打开的面板留下。
+    let hoverPanel=false,hoverTimer=0;
+    function clearHoverTimer(){
+      clearTimeout(hoverTimer);
+      hoverTimer=0;
+    }
+    function setPanelOpen(open,fromHover=false) {
       const wasOpen=root.classList.contains('jm-open');
+      const wasHover=hoverPanel;
+      clearHoverTimer();
+      hoverPanel=open && fromHover;
       if(open===wasOpen)return;
       if(open){
-        returnFocus=document.activeElement===els.entry?els.entry:els.badge;
         updateDigestUI();
         positionPanel();
         els.panel.scrollTop=0;
@@ -2051,12 +2020,12 @@
       }
       root.classList.toggle('jm-open',open);
       els.badge.setAttribute('aria-expanded',String(open));
-      if(!open && (els.panel.contains(document.activeElement) || document.activeElement===document.body)){
-        returnFocus?.focus({preventScroll:true});
+      if(!open && (els.panel.contains(document.activeElement) || (!wasHover && document.activeElement===document.body))){
+        els.badge.focus({preventScroll:true});
       }
       els.panel.setAttribute('aria-hidden',String(!open));
       els.panel.inert=!open;
-      if(open && (root.classList.contains('jm-covered') || returnFocus===els.entry)){
+      if(open && !fromHover && root.classList.contains('jm-covered')){
         els.close.focus({preventScroll:true});
       }
       refreshPet();
@@ -2082,9 +2051,34 @@
         if(root.classList.contains('jm-open'))queueLayout();
       }).observe(els.panel);
     }
-    els.entry.addEventListener('click',()=>{
-      clearTap();
-      setPanelOpen(true);
+    els.badge.addEventListener('pointerenter',e=>{
+      if(e.pointerType!=='mouse')return;
+      clearHoverTimer();
+      if(e.buttons || press || pendingTap || root.classList.contains('jm-open'))return;
+      // 关闭遮罩或面板后，原地露出的小狗不应立即重新触发展开。
+      if(e.relatedTarget && root.contains(e.relatedTarget))return;
+      hoverTimer=setTimeout(()=>{
+        hoverTimer=0;
+        if(views[0].hovered && !document.hidden && !press && !pendingTap && !hand && !isDragging){
+          setPanelOpen(true,true);
+        }
+      },350);
+    });
+    function leaveHover(e){
+      if(e.pointerType!=='mouse')return;
+      if(!hoverPanel){
+        clearHoverTimer();
+        return;
+      }
+      // 给鼠标穿过小狗与面板之间的空隙留一点时间。
+      if(hoverTimer || press || pendingTap)return;
+      hoverTimer=setTimeout(()=>setPanelOpen(false),380);
+    }
+    root.addEventListener('pointerleave',leaveHover);
+    els.shade.addEventListener('pointermove',leaveHover);
+    els.panel.addEventListener('pointerenter',clearHoverTimer);
+    els.panel.addEventListener('focusin',()=>{
+      if(hoverPanel)setPanelOpen(true);
     });
     for(const target of [els.close,els.shade]){
       target.addEventListener('click',()=>{
@@ -2173,7 +2167,7 @@
 
 
       els.name.textContent = state.name;
-      els.badge.setAttribute('aria-label', `${state.name}，单击或按空格打开喂养面板，双击或按回车摸摸头，轻划蹭蹭，长按拖动`);
+      els.badge.setAttribute('aria-label', `${state.name}，鼠标悬停查看喂养面板，单击或按空格开关面板，双击或按回车摸头，轻划蹭蹭，长按拖动`);
       els.name.parentElement.setAttribute('aria-label',`修改小狗名字，当前叫${state.name}`);
       els.statusTag.textContent = status.label;
       els.statusTag.style.background = status.color;
@@ -2319,7 +2313,7 @@
     }
     function singleTap(el){
       clearTap();
-      if(el===els.badge)setPanelOpen(!root.classList.contains('jm-open'));
+      if(el===els.badge)setPanelOpen(hoverPanel || !root.classList.contains('jm-open'));
       // 整个互动区都响应轻点，避免必须点中正在晃动的头部。
       if(isFull(state) && !isSleeping() && !isDragging){
         refuseMeal('我已经吃得饱饱啦～');
@@ -2417,6 +2411,8 @@
     }
     function cancelInput(){
       clearTap();
+      clearHoverTimer();
+      if(hoverPanel)setPanelOpen(false);
       finishPull(true);
       for(const view of views)view.resetHover();
       finishContact();
@@ -2452,6 +2448,7 @@
     window.addEventListener('blur',cancelInput);
     window.addEventListener('pagehide',cancelInput);
     document.addEventListener('pointerdown',e=>{
+      clearHoverTimer();
       if(press && e.pointerId!==press.id)cancelInput();
       if(pendingTap && (!pendingTap.el.contains(e.target) || !e.isPrimary || e.button!==0)){
         clearTap();
@@ -2478,7 +2475,7 @@
       }
     });
     document.addEventListener('keydown',e=>{
-      if(e.key==='Escape' && (press || pendingTap || root.classList.contains('jm-open'))){
+      if(e.key==='Escape' && (hoverTimer || press || pendingTap || root.classList.contains('jm-open'))){
         cancelInput();
         setPanelOpen(false);
       }
