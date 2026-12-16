@@ -1038,7 +1038,12 @@
         height: 100%;
         pointer-events: none;
       }
-      .jm-badge-pill {
+      #jm-pet-root:not(.jm-dragging) .jm-badge:active .jm-badge-svg-wrap,
+      .jm-badge.jm-tapping .jm-badge-svg-wrap {
+        transform: translateY(2px) scale(.94);
+        transition-duration: .09s;
+      }
+      .jm-badge-pill, .jm-feed-hint {
         position: absolute;
         bottom: -12px;
         left: 50%;
@@ -1056,6 +1061,17 @@
       }
       #jm-pet-root.jm-open .jm-badge-pill,
       #jm-pet-root.jm-dragging .jm-badge-pill { opacity: 1; }
+      .jm-feed-hint {
+        bottom: -19px;
+        padding: 2px 9px;
+        font-size: 12px;
+        background: #9e5437;
+        cursor: pointer;
+      }
+      #jm-pet-root:not(.jm-open):not(.jm-dragging) .jm-badge.jm-pointed .jm-feed-hint {
+        opacity: 1;
+        pointer-events: auto;
+      }
       .jm-badge.jm-sleeping .jm-badge-pill {
         background: #838bb0;
       }
@@ -1522,13 +1538,14 @@
 
     const root = document.createElement('div');
     root.id = 'jm-pet-root';
-    root.dataset.petVersion = '2026-12-16-hover-panel';
+    root.dataset.petVersion = '2026-12-16-click-panel';
     root.innerHTML = `
       <button type="button" class="jm-badge" id="jm-badge"
               aria-controls="jm-panel" aria-expanded="false">
         <span class="jm-badge-dot" id="jm-badge-dot" aria-hidden="true"></span>
         <span class="jm-badge-svg-wrap" id="jm-badge-svg"></span>
         <span class="jm-badge-pill" id="jm-badge-pill" aria-hidden="true"></span>
+        <span class="jm-feed-hint" aria-hidden="true">单击喂养</span>
       </button>
 
       <div class="jm-shade" aria-hidden="true"></div>
@@ -1701,7 +1718,6 @@
       const point=contactPoint(e,hit);
       const intentionalRub=press?.phase==='rub';
       if(!point || isDragging || isSleeping() || (mood!=='idle'&&!singleInProgress(now)&&!intentionalRub))return;
-      clearHoverTimer();
       clearTap();
       if(!hand && !singleInProgress(now)){
         explicitStroke=true;
@@ -1848,12 +1864,20 @@
     // gestures use the same recognizer below, including on hybrid laptops.
     for(const v of views){
       let anchor=null,entered=0;
-      v.resetHover=()=>{anchor=null;v.hovered=false;};
-      v.hit.addEventListener('pointerenter',e=>{
-        if(e.pointerType==='touch'||e.buttons||press)return;
+      function beginHover(e){
         entered=performance.now();
         anchor=null;
         v.hovered=true;
+        if(v.hit===els.badge)els.badge.classList.toggle('jm-pointed',e.pointerType==='mouse');
+      }
+      v.resetHover=()=>{
+        anchor=null;
+        v.hovered=false;
+        if(v.hit===els.badge)els.badge.classList.remove('jm-pointed');
+      };
+      v.hit.addEventListener('pointerenter',e=>{
+        if(e.pointerType==='touch'||e.buttons||press)return;
+        beginHover(e);
         touchPet();
       });
       v.hit.addEventListener('pointerleave',e=>{
@@ -1864,23 +1888,23 @@
       v.hit.addEventListener('pointermove',e=>{
         if(e.pointerType==='touch'||e.buttons||press||isSleeping())return;
         const now=performance.now();
-        if(!v.hovered){entered=now;v.hovered=true;}
+        if(!v.hovered)beginHover(e);
         const box=v.hit.getBoundingClientRect();
         const scale=Math.min(box.width/64,box.height/82);
         if(!scale)return;
         const x=(e.clientX-box.left-box.width/2)/scale;
         const y=(e.clientY-box.top-box.height/2)/scale;
-        // Give the cursor time to settle before treating a pass as petting.
-        // 走向面板时掠过小狗，不计为一次摸头。
+        // 移向提示、面板或轻微挪动鼠标时，不计为摸头。
         if((v.hit===els.badge && root.classList.contains('jm-open')) ||
-           pendingTap || singleInProgress(now) || (!hand && (Math.abs(x)>22 || y < -12 || y>32))){
+           pendingTap || singleInProgress(now) || Math.abs(x)>22 || y < -12 || y>32){
           anchor=null;
           touchPet();
           return;
         }
         if(!anchor || now-anchor.time>520 || (!hand && now-entered<135))anchor={x,y};
         anchor.time=now;
-        if(hand || Math.hypot(x-anchor.x,y-anchor.y)>5.5)strokeAtPoint(now,e,v.hit);
+        const dx=Math.abs(x-anchor.x),dy=Math.abs(y-anchor.y);
+        if(hand || (dx>=12 && dx>dy))strokeAtPoint(now,e,v.hit);
         else touchPet();
       });
     }
@@ -1914,7 +1938,7 @@
     let badgeAnchor=null;
     function positionBadge(bounds,point){
       const dx=Math.max(0,bounds.right-bounds.left-els.badge.offsetWidth);
-      const dy=Math.max(0,bounds.bottom-bounds.top-els.badge.offsetHeight-12);
+      const dy=Math.max(0,bounds.bottom-bounds.top-els.badge.offsetHeight-19);
       if(point){
         badgeAnchor={
           x:clampTo((point.x-bounds.left)/Math.max(1,dx),0,1),
@@ -1997,18 +2021,9 @@
       els.badge.tabIndex=covered?-1:0;
       if(!opening && covered && document.activeElement===els.badge)els.close.focus({preventScroll:true});
     }
-    // 悬停只是临时预览，单击小狗可以把已打开的面板留下。
-    let hoverPanel=false,hoverTimer=0;
-    function clearHoverTimer(){
-      clearTimeout(hoverTimer);
-      hoverTimer=0;
-    }
-    function setPanelOpen(open,fromHover=false) {
-      const wasOpen=root.classList.contains('jm-open');
-      const wasHover=hoverPanel;
-      clearHoverTimer();
-      hoverPanel=open && fromHover;
-      if(open===wasOpen)return;
+    // 鼠标进出只改变提示和表情，面板的开关由明确操作决定。
+    function setPanelOpen(open) {
+      if(open===root.classList.contains('jm-open'))return;
       if(open){
         updateDigestUI();
         positionPanel();
@@ -2020,12 +2035,12 @@
       }
       root.classList.toggle('jm-open',open);
       els.badge.setAttribute('aria-expanded',String(open));
-      if(!open && (els.panel.contains(document.activeElement) || (!wasHover && document.activeElement===document.body))){
+      if(!open && (els.panel.contains(document.activeElement) || document.activeElement===document.body)){
         els.badge.focus({preventScroll:true});
       }
       els.panel.setAttribute('aria-hidden',String(!open));
       els.panel.inert=!open;
-      if(open && !fromHover && root.classList.contains('jm-covered')){
+      if(open && root.classList.contains('jm-covered')){
         els.close.focus({preventScroll:true});
       }
       refreshPet();
@@ -2051,35 +2066,6 @@
         if(root.classList.contains('jm-open'))queueLayout();
       }).observe(els.panel);
     }
-    els.badge.addEventListener('pointerenter',e=>{
-      if(e.pointerType!=='mouse')return;
-      clearHoverTimer();
-      if(e.buttons || press || pendingTap || root.classList.contains('jm-open'))return;
-      // 关闭遮罩或面板后，原地露出的小狗不应立即重新触发展开。
-      if(e.relatedTarget && root.contains(e.relatedTarget))return;
-      hoverTimer=setTimeout(()=>{
-        hoverTimer=0;
-        if(views[0].hovered && !document.hidden && !press && !pendingTap && !hand && !isDragging){
-          setPanelOpen(true,true);
-        }
-      },350);
-    });
-    function leaveHover(e){
-      if(e.pointerType!=='mouse')return;
-      if(!hoverPanel){
-        clearHoverTimer();
-        return;
-      }
-      // 给鼠标穿过小狗与面板之间的空隙留一点时间。
-      if(hoverTimer || press || pendingTap)return;
-      hoverTimer=setTimeout(()=>setPanelOpen(false),380);
-    }
-    root.addEventListener('pointerleave',leaveHover);
-    els.shade.addEventListener('pointermove',leaveHover);
-    els.panel.addEventListener('pointerenter',clearHoverTimer);
-    els.panel.addEventListener('focusin',()=>{
-      if(hoverPanel)setPanelOpen(true);
-    });
     for(const target of [els.close,els.shade]){
       target.addEventListener('click',()=>{
         clearTap();
@@ -2167,7 +2153,7 @@
 
 
       els.name.textContent = state.name;
-      els.badge.setAttribute('aria-label', `${state.name}，鼠标悬停查看喂养面板，单击或按空格开关面板，双击或按回车摸头，轻划蹭蹭，长按拖动`);
+      els.badge.setAttribute('aria-label', `${state.name}，单击或按空格开关喂养面板，双击或按回车摸头，轻划蹭蹭，长按拖动`);
       els.name.parentElement.setAttribute('aria-label',`修改小狗名字，当前叫${state.name}`);
       els.statusTag.textContent = status.label;
       els.statusTag.style.background = status.color;
@@ -2299,21 +2285,27 @@
 
     // Decide once per contact. A stroke cannot turn into a drag, and a
     // long press cannot produce a tap when the pointer is released.
-    const pairMs=410, holdMs=360;
+    const pairMs=300, holdMs=360;
     function clearTap(){
-      if(pendingTap)clearTimeout(pendingTap.timer);
+      if(!pendingTap)return;
+      clearTimeout(pendingTap.timer);
+      els.badge.classList.remove('jm-tapping');
       pendingTap=null;
+    }
+    function cancelPendingTap(){
+      if(!pendingTap)return;
+      clearTap();
+      refreshPet();
     }
     function confirmPet(el,e){
       const hit=el===els.badge?els.badge:el===els.stage?els.stageDog:null;
       const point=hit && e ? contactPoint(e,hit) : null;
-      if(el===els.badge && root.classList.contains('jm-open'))setPanelOpen(false);
       explicitStroke=true;
       handlePet(point && Math.abs(point.x)>.22 ? point : null);
     }
     function singleTap(el){
       clearTap();
-      if(el===els.badge)setPanelOpen(hoverPanel || !root.classList.contains('jm-open'));
+      if(el===els.badge)setPanelOpen(!root.classList.contains('jm-open'));
       // 整个互动区都响应轻点，避免必须点中正在晃动的头部。
       if(isFull(state) && !isSleeping() && !isDragging){
         refuseMeal('我已经吃得饱饱啦～');
@@ -2325,9 +2317,9 @@
         confirmPet(el,e);
         return;
       }
-      // The first tap gives immediate feedback. Open only if no second
-      // press has started when the double-tap window expires.
+      // 先给出按下反馈。第二次按下会撤销这次单击，双击摸头时面板保持原状。
       pendingTap={el,type,time:performance.now(),x:e.clientX,y:e.clientY};
+      if(el===els.badge)els.badge.classList.add('jm-tapping');
       pendingTap.timer=setTimeout(()=>singleTap(el),pairMs);
       refreshPet();
     }
@@ -2411,8 +2403,6 @@
     }
     function cancelInput(){
       clearTap();
-      clearHoverTimer();
-      if(hoverPanel)setPanelOpen(false);
       finishPull(true);
       for(const view of views)view.resetHover();
       finishContact();
@@ -2447,12 +2437,12 @@
     window.addEventListener('pointercancel',finishContact,true);
     window.addEventListener('blur',cancelInput);
     window.addEventListener('pagehide',cancelInput);
+    // 等待第二次点按时如果用户已转去滚动页面或切换焦点，就不再弹出面板。
+    window.addEventListener('wheel',cancelPendingTap,{passive:true});
     document.addEventListener('pointerdown',e=>{
-      clearHoverTimer();
       if(press && e.pointerId!==press.id)cancelInput();
       if(pendingTap && (!pendingTap.el.contains(e.target) || !e.isPrimary || e.button!==0)){
-        clearTap();
-        refreshPet();
+        cancelPendingTap();
       }
     },true);
     els.badge.addEventListener('keydown',e=>{
@@ -2475,7 +2465,8 @@
       }
     });
     document.addEventListener('keydown',e=>{
-      if(e.key==='Escape' && (hoverTimer || press || pendingTap || root.classList.contains('jm-open'))){
+      if(e.key==='Tab')cancelPendingTap();
+      if(e.key==='Escape' && (press || pendingTap || root.classList.contains('jm-open'))){
         cancelInput();
         setPanelOpen(false);
       }
