@@ -1043,7 +1043,7 @@
         transform: translateY(2px) scale(.94);
         transition-duration: .09s;
       }
-      .jm-badge-pill, .jm-feed-hint {
+      .jm-badge-pill {
         position: absolute;
         bottom: -12px;
         left: 50%;
@@ -1061,17 +1061,6 @@
       }
       #jm-pet-root.jm-open .jm-badge-pill,
       #jm-pet-root.jm-dragging .jm-badge-pill { opacity: 1; }
-      .jm-feed-hint {
-        bottom: -19px;
-        padding: 2px 9px;
-        font-size: 12px;
-        background: #9e5437;
-        cursor: pointer;
-      }
-      #jm-pet-root:not(.jm-open):not(.jm-dragging) .jm-badge.jm-pointed .jm-feed-hint {
-        opacity: 1;
-        pointer-events: auto;
-      }
       .jm-badge.jm-sleeping .jm-badge-pill {
         background: #838bb0;
       }
@@ -1545,7 +1534,6 @@
         <span class="jm-badge-dot" id="jm-badge-dot" aria-hidden="true"></span>
         <span class="jm-badge-svg-wrap" id="jm-badge-svg"></span>
         <span class="jm-badge-pill" id="jm-badge-pill" aria-hidden="true"></span>
-        <span class="jm-feed-hint" aria-hidden="true">单击喂养</span>
       </button>
 
       <div class="jm-shade" aria-hidden="true"></div>
@@ -1864,20 +1852,18 @@
     // gestures use the same recognizer below, including on hybrid laptops.
     for(const v of views){
       let anchor=null,entered=0;
-      function beginHover(e){
+      function beginHover(){
         entered=performance.now();
         anchor=null;
         v.hovered=true;
-        if(v.hit===els.badge)els.badge.classList.toggle('jm-pointed',e.pointerType==='mouse');
       }
       v.resetHover=()=>{
         anchor=null;
         v.hovered=false;
-        if(v.hit===els.badge)els.badge.classList.remove('jm-pointed');
       };
       v.hit.addEventListener('pointerenter',e=>{
         if(e.pointerType==='touch'||e.buttons||press)return;
-        beginHover(e);
+        beginHover();
         touchPet();
       });
       v.hit.addEventListener('pointerleave',e=>{
@@ -1888,13 +1874,13 @@
       v.hit.addEventListener('pointermove',e=>{
         if(e.pointerType==='touch'||e.buttons||press||isSleeping())return;
         const now=performance.now();
-        if(!v.hovered)beginHover(e);
+        if(!v.hovered)beginHover();
         const box=v.hit.getBoundingClientRect();
         const scale=Math.min(box.width/64,box.height/82);
         if(!scale)return;
         const x=(e.clientX-box.left-box.width/2)/scale;
         const y=(e.clientY-box.top-box.height/2)/scale;
-        // 移向提示、面板或轻微挪动鼠标时，不计为摸头。
+        // 移向面板或轻微挪动鼠标时，不计为摸头。
         if((v.hit===els.badge && root.classList.contains('jm-open')) ||
            pendingTap || singleInProgress(now) || Math.abs(x)>22 || y < -12 || y>32){
           anchor=null;
@@ -1938,7 +1924,7 @@
     let badgeAnchor=null;
     function positionBadge(bounds,point){
       const dx=Math.max(0,bounds.right-bounds.left-els.badge.offsetWidth);
-      const dy=Math.max(0,bounds.bottom-bounds.top-els.badge.offsetHeight-19);
+      const dy=Math.max(0,bounds.bottom-bounds.top-els.badge.offsetHeight-12);
       if(point){
         badgeAnchor={
           x:clampTo((point.x-bounds.left)/Math.max(1,dx),0,1),
@@ -2021,7 +2007,7 @@
       els.badge.tabIndex=covered?-1:0;
       if(!opening && covered && document.activeElement===els.badge)els.close.focus({preventScroll:true});
     }
-    // 鼠标进出只改变提示和表情，面板的开关由明确操作决定。
+    // 鼠标进出只改变表情，面板的开关由明确操作决定。
     function setPanelOpen(open) {
       if(open===root.classList.contains('jm-open'))return;
       if(open){
